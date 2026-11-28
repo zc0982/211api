@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 	"unsafe"
 
@@ -32,12 +31,19 @@ var toolNameStreamDeltaFields = map[string]string{
 	"input_json_delta": "partial_json",
 }
 
-// 事件 type 值的廉价预筛：不含这两个子串的事件不进 gjson。
+// 事件 type 值的廉价预筛：不含这些子串的事件不进 gjson。上游可以把 type 的任意字符写成
+// JSON 的 \u 转义，原文含 \u 时子串预筛不可信，只能解码后判断。
 var (
 	sseContentBlockDeltaBytes = []byte("content_block_delta")
 	sseContentBlockStopBytes  = []byte("content_block_stop")
 	sseContentBlockStartBytes = []byte("content_block_start")
 )
+
+// sseEventMayHaveType 报告 data 是否可能是 type 为 eventType 的事件：原文含该子串，
+// 或含 \u 转义而必须解码 type 才能判断。
+func sseEventMayHaveType(data, eventType []byte) bool {
+	return bytes.Contains(data, eventType) || bytes.Contains(data, jsonUnicodeEscapeBytes)
+}
 
 type toolNameStreamCarry struct {
 	deltaType, field, text string
@@ -75,7 +81,7 @@ func (r *toolNameStreamRestorer) addPending(fake string) int {
 // 不改动事件时 out[0] 就是 data 本身，不复制也不分配；改写的分支才新建字节。
 // 调用方在 r 为 nil 时跳过本方法，走与无还原器时相同的代码。
 func (r *toolNameStreamRestorer) restoreInto(data []byte, out *[2][]byte) int {
-	if !bytes.Contains(data, sseContentBlockDeltaBytes) && !bytes.Contains(data, sseContentBlockStopBytes) {
+	if !sseEventMayHaveType(data, sseContentBlockDeltaBytes) && !sseEventMayHaveType(data, sseContentBlockStopBytes) {
 		out[0] = data
 		return 1
 	}
@@ -159,8 +165,8 @@ func (r *toolNameStreamRestorer) restoreEvent(data []byte, out *[2][]byte) int {
 
 // restoreToolNamesInEvent 还原一条未经 restoreInto 改写的事件。content_block_start 里
 // tool_use 块的 name 是结构化字段：上游可能把其中的 ASCII 写成 \u 转义，原文字节对不上
-// 假名，所以先按 JSON 解码出值，再整体映射一次。名字以外的字节和其余事件照旧走字节映射。
-// data 可能是只读视图，改写时另建切片，不写入 data。
+// 假名，所以先按 JSON 解码出值，再整体映射一次；本请求没有登记的名字原样保留。
+// 名字以外的字节和其余事件照旧走字节映射。data 可能是只读视图，改写时另建切片，不写入 data。
 func restoreToolNamesInEvent(data []byte, rw *ToolNameRewrite) []byte {
 	name, ok := toolUseStartName(data)
 	if !ok {
@@ -186,7 +192,7 @@ func restoreToolNamesInEvent(data []byte, rw *ToolNameRewrite) []byte {
 // toolUseStartName 返回 content_block_start 事件里 tool_use 块的 name 字段，Index 相对
 // data，Raw 含两侧引号。不是这类事件、name 不是字符串或定位不到原文时返回 false。
 func toolUseStartName(data []byte) (gjson.Result, bool) {
-	if !bytes.Contains(data, sseContentBlockStartBytes) {
+	if !sseEventMayHaveType(data, sseContentBlockStartBytes) {
 		return gjson.Result{}, false
 	}
 	view := openAIWSPayloadStringView(data)
@@ -202,19 +208,16 @@ func toolUseStartName(data []byte) (gjson.Result, bool) {
 	return name, true
 }
 
-// restoreToolNameValue 把解码后的完整工具名映射回真名，是 sanitizeToolName 的逆：先按
-// 本请求的假名精确匹配，再试静态前缀。结果不再参与查找，真名恰好是他工具的假名时也只映射一次。
+// restoreToolNameValue 把解码后的完整工具名映射回真名：只认本请求实际发给上游的假名，
+// 静态前缀生成的假名同样登记在映射里。没有登记的名字（包括恰好带静态假前缀、客户端
+// 原样声明的真名）不改。结果不再参与查找，真名恰好是他工具的假名时也只映射一次。
 func restoreToolNameValue(name string, rw *ToolNameRewrite) (string, bool) {
-	if rw != nil {
-		for _, pair := range rw.ReverseOrdered {
-			if fake, real := pair[0], pair[1]; fake != "" && fake != real && name == fake {
-				return real, true
-			}
-		}
+	if rw == nil {
+		return name, false
 	}
-	for prefix, replacement := range staticToolNameRewrites {
-		if rest, ok := strings.CutPrefix(name, replacement); ok {
-			return prefix + rest, true
+	for _, pair := range rw.ReverseOrdered {
+		if fake, real := pair[0], pair[1]; fake != "" && fake != real && name == fake {
+			return real, true
 		}
 	}
 	return name, false

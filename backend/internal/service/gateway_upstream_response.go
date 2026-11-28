@@ -1243,41 +1243,36 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					}
 				}
 
-				if toolNameRestorer == nil {
-					for _, block := range outputBlocks {
+				// 无映射时也走同一入口：tool_use 名字只按本请求登记的假名还原，与转换出口一致。
+				for _, block := range outputBlocks {
+					dataAt := strings.Index(block, "data:")
+					if dataAt < 0 {
 						writeBlock(reverseToolNamesIfPresentString(c, block))
+						continue
 					}
-				} else {
-					for _, block := range outputBlocks {
-						dataAt := strings.Index(block, "data:")
-						if dataAt < 0 {
-							writeBlock(reverseToolNamesIfPresentString(c, block))
+					start := dataAt + len("data:")
+					if start < len(block) && block[start] == ' ' {
+						start++
+					}
+					end := len(block) - len("\n\n")
+					if end < start {
+						end = len(block)
+					}
+					payload := streamEventBytes(block[start:end])
+					var restored [2][]byte
+					n := toolNameRestorer.restoreEvent(payload, &restored)
+					for i, ev := range restored[:n] {
+						if i == n-1 && bytes.Equal(ev, payload) {
+							writeBlock(block)
 							continue
 						}
-						start := dataAt + len("data:")
-						if start < len(block) && block[start] == ' ' {
-							start++
+						prefix := block[:start]
+						if i == 0 && n == 2 {
+							// out[0] 是按约定补发的 carry，永远是 content_block_delta；
+							// 原事件（stop 或别的 delta）的 event 行不能套在它上面。
+							prefix = "event: content_block_delta\ndata: "
 						}
-						end := len(block) - len("\n\n")
-						if end < start {
-							end = len(block)
-						}
-						payload := streamEventBytes(block[start:end])
-						var restored [2][]byte
-						n := toolNameRestorer.restoreEvent(payload, &restored)
-						for i, ev := range restored[:n] {
-							if i == n-1 && bytes.Equal(ev, payload) {
-								writeBlock(block)
-								continue
-							}
-							prefix := block[:start]
-							if i == 0 && n == 2 {
-								// out[0] 是按约定补发的 carry，永远是 content_block_delta；
-								// 原事件（stop 或别的 delta）的 event 行不能套在它上面。
-								prefix = "event: content_block_delta\ndata: "
-							}
-							writeRestoredParts(prefix, ev)
-						}
+						writeRestoredParts(prefix, ev)
 					}
 				}
 				continue

@@ -106,10 +106,16 @@ ASH 接受现有的管理员留证行为。图像网关只对 HTTP 400 且带允
 
 ### 转义工具名还原
 
-- 上游可以把 `content_block_start.content_block.name` 的部分 ASCII 写成 JSON `\u` 转义，例如把别名 `invoke_rev01` 的首字母写成 `\u0069`。冻结提交对非 delta 事件只在未解码的原始字节上查找别名，第二轮又删去了转换出口在重新编码之后的替换。Chat Completions 和 Responses 因此把工具 `review_tool` 输出为 `invoke_rev01`。`TestIndependentCompatEscapedToolNameRestored` 在冻结提交退出 1，在 `41a17074801a6a6ff1a4720c5585c644eddc47f4` 通过。原生 `/v1/messages` 在两个提交上都原样透传转义别名，`TestNativeEscapedToolNameRestored` 均退出 1。
-- `restoreEvent` 遇到 tool_use 块的 `content_block_start` 时，先按 JSON 解码出 `name` 的值，再整体映射一次：先精确匹配本请求的假名，再试静态前缀，映射结果不再参与查找。名字以外的字节照旧走字节映射。原生和两个转换出口共用这一入口，delta 载荷仍只由 `restoreInto` 还原一次。
+- 上游可以把 `content_block_start.content_block.name` 的部分 ASCII 写成 JSON `\u` 转义，例如把别名 `invoke_rev01` 的首字母写成 `\u0069`。冻结提交对非 delta 事件只在未解码的原始字节上查找别名，第二轮又删去了转换出口在重新编码之后的替换。Chat Completions 和 Responses 因此把工具 `review_tool` 输出为 `invoke_rev01`。`TestIndependentCompatEscapedToolNameRestored` 的普通与名字转义写法在冻结提交退出 1，在 `41a17074801a6a6ff1a4720c5585c644eddc47f4` 通过。原生 `/v1/messages` 在两个提交上都原样透传转义别名。
+- `restoreEvent` 遇到 tool_use 块的 `content_block_start` 时，先按 JSON 解码出 `name` 的值，再按本请求实际发给上游的假名整体映射一次，映射结果不再参与查找。名字以外的字节照旧走字节映射。原生和两个转换出口共用这一入口，原生出口无映射时也走这里。delta 载荷仍只由 `restoreInto` 还原一次。
+
+### 复审修订
+
+- 上游还可以把 `type` 写成转义，例如 `"type":"\u0063ontent_block_start"`。`948b9c504af8905c78f008983b5f5a0da4579c2b` 的子串预筛在解码 type 之前就放行，三个出口仍输出 `invoke_rev01`。现在原文含 `\u` 时一律解码 type 再判断。`restoreInto` 对 delta 与 stop 的预筛同样处理，type 转义的 stop 之前也会先补发扣住的字节。
+- `948b9c5` 对结构化 name 还套用静态前缀兜底。客户端原样声明 `cc_ses_list` 时请求没有映射，上游用转义写法回传后，Chat Completions 和 Responses 输出未声明的 `session_list`。现在结构化 name 只认本请求登记的别名，静态前缀生成的别名同样登记在映射里。客户端声明 `session_list` 时三种写法都还原为 `session_list`。普通写法的 `cc_ses_list` 在无映射时也保持原样，此前三个出口都会按字节把它改成 `session_list`。文本与参数载荷中的静态前缀仍按字节还原。
 
 ### 第三轮验证
 
-- Go 1.27.4。新用例在 `review_sse_test.go`：`TestIndependentCompatEscapedToolNameRestored`、`TestNativeEscapedToolNameRestored`、`TestEscapedToolUseNameMappedOnce` 和 `TestEscapedStaticToolUseNameRestored`。同一个工具名以普通写法和转义写法各出现一次，三个出口的工具声明和最终输出都是 `review_tool`；客户端每个 data JSON 解码后都不含别名。真名恰好是他工具别名时，转义写法也只映射一次。第二轮的 `TestHandleStreamingResponse_RestoresGeneratedToolAliasesOnce` 和 `TestAnthropicCompatStreaming_RestoresGeneratedToolAliasesOnce` 继续通过。
+- Go 1.27.4。新用例在 `backend/internal/service/review_sse_test.go`。`TestIndependentCompatEscapedToolNameRestored` 和 `TestNativeEscapedToolNameRestored` 让同一个别名依次以普通写法、名字转义、type 与名字都转义三种形式出现。三个出口的工具声明和最终输出都是 `review_tool`，客户端每个 data JSON 解码后都不含别名。`TestStructuredToolNameOnlyRestoresDeclaredAliases` 分别从 `cc_ses_list` 和 `session_list` 两份真实工具声明构造映射，覆盖三个出口。`TestEscapedToolUseNameMappedOnce` 覆盖真名恰好是他工具别名的情形，`TestStructuredToolNameUnmappedKeepsBytes` 确认未登记名字和非 tool_use 块保持原字节，`TestToolNameStreamRestorer_EscapedEventTypes` 覆盖 type 转义的 delta 与 stop。
+- 上述用例在 `948b9c5` 上复现两项复审意见：双转义在三个出口都输出 `invoke_rev01`，未声明的 `cc_ses_list` 在转换出口被改成 `session_list`。第二轮的 `TestHandleStreamingResponse_RestoresGeneratedToolAliasesOnce` 和 `TestAnthropicCompatStreaming_RestoresGeneratedToolAliasesOnce` 继续通过。
 - `make -C backend test-unit` 全量通过。`go test -tags=unit -race -count=1 ./internal/service ./internal/handler` 通过。`golangci-lint run --timeout=30m`（2.14.0）报告 0 个问题。`pnpm --dir frontend build` 后 `CGO_ENABLED=0 go build -p=2 -tags embed ./cmd/server` 通过，二进制版本输出为 `0.2.26`，`go test -p=2 -tags embed ./internal/web` 通过。
