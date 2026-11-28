@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -208,6 +209,10 @@ func (s *GatewayService) ForwardAsResponses(
 		return nil, fmt.Errorf("upstream error: %d %s", resp.StatusCode, upstreamMsg)
 	}
 
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 && s.rateLimitService != nil && account.IsAnthropicOAuthOrSetupToken() {
+		s.rateLimitService.UpdateSessionWindow(ctx, account, resp.Header)
+	}
+
 	// 13. Handle normal response (convert Anthropic → Responses)
 	var result *ForwardResult
 	var handleErr error
@@ -345,6 +350,10 @@ func mergeAnthropicUsage(dst *ClaudeUsage, src apicompat.AnthropicUsage) {
 	if src.OutputTokens > 0 {
 		dst.OutputTokens = src.OutputTokens
 	}
+	if src.OutputTokensDetails != nil {
+		dst.thinkingTokens = src.OutputTokensDetails.ThinkingTokens
+		dst.thinkingTokensPresent = true
+	}
 }
 
 func normalizeAnthropicPromptTotal(usage *ClaudeUsage, promptTokens int, promptCacheMissTokens *int) {
@@ -418,6 +427,9 @@ func normalizeAnthropicEventUsageForResponses(event *apicompat.AnthropicStreamEv
 		dst.CacheCreationInputTokens = usage.CacheCreationInputTokens
 		dst.CacheCreationInputTokensPresent = true
 		dst.CacheCreation = nil
+		if usage.thinkingTokensPresent {
+			dst.OutputTokensDetails = &apicompat.AnthropicOutputTokensDetails{ThinkingTokens: usage.thinkingTokens}
+		}
 	}
 	normalize(event.Usage)
 	if event.Message != nil {
@@ -631,6 +643,7 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 	state.Model = originalModel
 	state.PreserveThinkingSignatures = isClaude55SignedThinkingModel(mappedModel)
 	clientToolRestorer := apicompat.NewResponsesClientToolStreamRestorer(clientToolMapping)
+	toolNameRestorer := newToolNameStreamRestorer(toolNameRewriteFromContext(c))
 	var usage ClaudeUsage
 	var firstTokenMs *int
 	firstChunk := true
@@ -686,6 +699,9 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		// Convert to Responses events
 		events := apicompat.AnthropicEventToResponsesEvents(event, state)
 		for _, evt := range events {
+			if state.PreserveThinkingSignatures {
+				evt = restoreSignedThinkingSummary(c, evt)
+			}
 			payload, err := json.Marshal(evt)
 			if err != nil {
 				logger.L().Warn("forward_as_responses stream: failed to marshal event",
@@ -694,7 +710,6 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 				)
 				continue
 			}
-			payload = reverseToolNamesIfPresent(c, payload)
 			payloads, _, err := clientToolRestorer.RestoreEvent(payload)
 			if err != nil {
 				logger.L().Warn("forward_as_responses stream: failed to restore client tools",
@@ -727,12 +742,14 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		}
 		if finalEvents := apicompat.FinalizeAnthropicResponsesStream(state); len(finalEvents) > 0 {
 			for _, evt := range finalEvents {
+				if state.PreserveThinkingSignatures {
+					evt = restoreSignedThinkingSummary(c, evt)
+				}
 				sse, err := apicompat.ResponsesEventToSSE(evt)
 				if err != nil {
 					continue
 				}
-				out := reverseToolNamesIfPresentString(c, sse)
-				fmt.Fprint(c.Writer, out) //nolint:errcheck
+				fmt.Fprint(c.Writer, sse) //nolint:errcheck
 			}
 			c.Writer.Flush()
 		}
@@ -760,25 +777,88 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			continue
 		}
 
-		var event apicompat.AnthropicStreamEvent
-		if err := json.Unmarshal([]byte(payload), &event); err != nil {
-			logger.L().Warn("forward_as_responses stream: failed to parse event",
-				zap.Error(err),
-				zap.String("request_id", requestID),
-				zap.String("event_type", eventType),
-			)
-			continue
+		var restored [2][]byte
+		upstream := streamEventBytes(payload)
+		n := 1
+		if state.PreserveThinkingSignatures && isAnthropicSignedThinkingEvent(upstream) {
+			restored[0] = upstream
+		} else {
+			n = toolNameRestorer.restoreEvent(upstream, &restored)
 		}
+		for _, restoredEvent := range restored[:n] {
+			var event apicompat.AnthropicStreamEvent
+			if err := json.Unmarshal(restoredEvent, &event); err != nil {
+				logger.L().Warn("forward_as_responses stream: failed to parse event",
+					zap.Error(err),
+					zap.String("request_id", requestID),
+					zap.String("event_type", eventType),
+				)
+				continue
+			}
 
-		observer.ObserveAnthropic([]byte(payload))
-		stream.observe(&event, payload)
+			observer.ObserveAnthropic(upstream)
+			stream.observe(&event, payload)
+			if stream.upstreamErrType != "" {
+				break
+			}
+			processEvent(&event)
+		}
 		if stream.upstreamErrType != "" {
 			break
 		}
-		processEvent(&event)
 	}
 
+	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
 	return finalizeStream()
+}
+
+func isAnthropicSignedThinkingEvent(payload []byte) bool {
+	switch gjson.GetBytes(payload, "type").String() {
+	case "content_block_start":
+		kind := gjson.GetBytes(payload, "content_block.type").String()
+		return kind == "thinking" || kind == "redacted_thinking"
+	case "content_block_delta":
+		kind := gjson.GetBytes(payload, "delta.type").String()
+		return kind == "thinking_delta" || kind == "signature_delta"
+	}
+	return false
+}
+
+// The signed envelope must round-trip with the provider's original text and signature.
+// Only restore the visible reasoning summary on its way out of the converter.
+func restoreSignedThinkingSummary(c *gin.Context, event apicompat.ResponsesStreamEvent) apicompat.ResponsesStreamEvent {
+	if event.Type == "response.reasoning_summary_text.delta" {
+		event.Delta = reverseToolNamesIfPresentString(c, event.Delta)
+	}
+	restoreItem := func(item apicompat.ResponsesOutput) apicompat.ResponsesOutput {
+		item.Summary = slices.Clone(item.Summary)
+		for i := range item.Summary {
+			item.Summary[i].Text = reverseToolNamesIfPresentString(c, item.Summary[i].Text)
+		}
+		return item
+	}
+	if event.Item != nil && len(event.Item.Summary) > 0 {
+		item := restoreItem(*event.Item)
+		event.Item = &item
+	}
+	if event.Response != nil {
+		var response *apicompat.ResponsesResponse
+		for i, item := range event.Response.Output {
+			if len(item.Summary) == 0 {
+				continue
+			}
+			if response == nil {
+				copy := *event.Response
+				copy.Output = slices.Clone(copy.Output)
+				response = &copy
+			}
+			response.Output[i] = restoreItem(item)
+		}
+		if response != nil {
+			event.Response = response
+		}
+	}
+	return event
 }
 
 // appendRawJSON appends a JSON fragment string to existing raw JSON.

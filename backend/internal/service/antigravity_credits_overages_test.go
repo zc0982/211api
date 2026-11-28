@@ -390,39 +390,39 @@ func TestAntigravityRetryLoop_CreditErrorMarksExhausted(t *testing.T) {
 func TestShouldMarkCreditsExhausted(t *testing.T) {
 	t.Run("reqErr 不为 nil 时不标记", func(t *testing.T) {
 		resp := &http.Response{StatusCode: http.StatusForbidden}
-		require.False(t, shouldMarkCreditsExhausted(resp, []byte(`{"error":"Insufficient credits"}`), io.ErrUnexpectedEOF))
+		require.False(t, shouldMarkCreditsExhausted(resp, []byte(`{"error":"Insufficient credits"}`), io.ErrUnexpectedEOF, true))
 	})
 
 	t.Run("resp 为 nil 时不标记", func(t *testing.T) {
-		require.False(t, shouldMarkCreditsExhausted(nil, []byte(`{"error":"Insufficient credits"}`), nil))
+		require.False(t, shouldMarkCreditsExhausted(nil, []byte(`{"error":"Insufficient credits"}`), nil, true))
 	})
 
 	t.Run("5xx 响应不标记", func(t *testing.T) {
 		resp := &http.Response{StatusCode: http.StatusInternalServerError}
-		require.False(t, shouldMarkCreditsExhausted(resp, []byte(`{"error":"Insufficient credits"}`), nil))
+		require.False(t, shouldMarkCreditsExhausted(resp, []byte(`{"error":"Insufficient credits"}`), nil, true))
 	})
 
 	t.Run("408 RequestTimeout 不标记", func(t *testing.T) {
 		resp := &http.Response{StatusCode: http.StatusRequestTimeout}
-		require.False(t, shouldMarkCreditsExhausted(resp, []byte(`{"error":"Insufficient credits"}`), nil))
+		require.False(t, shouldMarkCreditsExhausted(resp, []byte(`{"error":"Insufficient credits"}`), nil, true))
 	})
 
 	t.Run("Resource has been exhausted 应标记为积分耗尽", func(t *testing.T) {
 		resp := &http.Response{StatusCode: http.StatusTooManyRequests}
 		body := []byte(`{"error":{"message":"Resource has been exhausted"}}`)
-		require.True(t, shouldMarkCreditsExhausted(resp, body, nil))
+		require.True(t, shouldMarkCreditsExhausted(resp, body, nil, true))
 	})
 
 	t.Run("Resource has been exhausted (check quota) 完整格式应标记", func(t *testing.T) {
 		resp := &http.Response{StatusCode: http.StatusTooManyRequests}
 		body := []byte(`{"error":{"code":429,"message":"Resource has been exhausted (e.g. check quota).","status":"RESOURCE_EXHAUSTED"}}`)
-		require.True(t, shouldMarkCreditsExhausted(resp, body, nil))
+		require.True(t, shouldMarkCreditsExhausted(resp, body, nil, true))
 	})
 
 	t.Run("结构化限流不标记", func(t *testing.T) {
 		resp := &http.Response{StatusCode: http.StatusTooManyRequests}
 		body := []byte(`{"error":{"status":"RESOURCE_EXHAUSTED","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"RATE_LIMIT_EXCEEDED"},{"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"0.5s"}]}}`)
-		require.False(t, shouldMarkCreditsExhausted(resp, body, nil))
+		require.False(t, shouldMarkCreditsExhausted(resp, body, nil, true))
 	})
 
 	t.Run("含 credits 关键词时标记", func(t *testing.T) {
@@ -435,14 +435,14 @@ func TestShouldMarkCreditsExhausted(t *testing.T) {
 			"minimumCreditAmountForUsage requirement not met",
 		} {
 			body := []byte(`{"error":{"message":"` + keyword + `"}}`)
-			require.True(t, shouldMarkCreditsExhausted(resp, body, nil), "should mark for keyword: %s", keyword)
+			require.True(t, shouldMarkCreditsExhausted(resp, body, nil, true), "should mark for keyword: %s", keyword)
 		}
 	})
 
 	t.Run("无 credits 关键词时不标记", func(t *testing.T) {
 		resp := &http.Response{StatusCode: http.StatusForbidden}
 		body := []byte(`{"error":{"message":"permission denied"}}`)
-		require.False(t, shouldMarkCreditsExhausted(resp, body, nil))
+		require.False(t, shouldMarkCreditsExhausted(resp, body, nil, true))
 	})
 }
 
