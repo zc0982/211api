@@ -134,18 +134,37 @@ func (r *toolNameStreamRestorer) restoreInto(data []byte, out *[2][]byte) int {
 		out[0] = data
 		return 1
 	}
-	out[0] = setStreamDeltaField(data, payload, emit)
+	out[0] = setStreamDeltaField(data, payload, emit, r.rw)
 	return 1
 }
 
-// setStreamDeltaField 用 emit 替换事件里 delta 载荷的值，一次分配。
+// restoreEvent 统一处理直接转发和协议转换的输入：只有尚未还原的事件才走普通映射。
+// 结束时 flush 已经还原的事件可直接写出。
+func (r *toolNameStreamRestorer) restoreEvent(data []byte, out *[2][]byte) int {
+	if r == nil {
+		out[0] = restoreToolNamesInBytes(data, nil)
+		return 1
+	}
+	n := r.restoreInto(data, out)
+	if n == 2 {
+		out[0] = restoreToolNamesInBytes(out[0], r.rw)
+	}
+	if n > 0 && bytes.Equal(out[n-1], data) {
+		out[n-1] = restoreToolNamesInBytes(data, r.rw)
+	}
+	return n
+}
+
+// setStreamDeltaField 插入还原过的 emit，只在载荷以外的原始字段执行普通映射。
 // gjson 的嵌套 Result.Get 会把父结果的 Index 加到子结果上，payload.Index 因此相对原文
 // data，payload.Raw 含两侧引号。
-func setStreamDeltaField(data []byte, payload gjson.Result, emit []byte) []byte {
-	next := make([]byte, 0, len(data)+len(emit)+2)
-	next = append(next, data[:payload.Index]...)
+func setStreamDeltaField(data []byte, payload gjson.Result, emit []byte, rw *ToolNameRewrite) []byte {
+	prefix := restoreToolNamesInBytes(data[:payload.Index], rw)
+	suffix := restoreToolNamesInBytes(data[payload.Index+len(payload.Raw):], rw)
+	next := make([]byte, 0, len(prefix)+len(emit)+len(suffix)+2)
+	next = append(next, prefix...)
 	next = appendJSONText(next, string(emit))
-	return append(next, data[payload.Index+len(payload.Raw):]...)
+	return append(next, suffix...)
 }
 
 // streamEventBytes 返回 s 的只读视图，不复制。事件 JSON 只被读取（restoreInto、

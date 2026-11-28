@@ -457,10 +457,7 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		if err != nil {
 			return false
 		}
-		// Reverse tool name mapping: fake → real, per-chunk bytes.Replace.
-		// c 可能持有请求侧注入的 ToolNameRewrite；无则仅做静态前缀还原。
-		out := reverseToolNamesIfPresentString(c, sse)
-		if _, err := fmt.Fprint(c.Writer, out); err != nil {
+		if _, err := fmt.Fprint(c.Writer, sse); err != nil {
 			return true // client disconnected
 		}
 		return false
@@ -538,24 +535,20 @@ func (s *GatewayService) handleCCStreamingFromAnthropic(
 		}
 
 		var restored [2][]byte
-		n := 1
-		if toolNameRestorer == nil {
-			restored[0] = streamEventBytes(payload)
-		} else {
-			n = toolNameRestorer.restoreInto(streamEventBytes(payload), &restored)
-		}
-		for _, payload := range restored[:n] {
+		upstream := streamEventBytes(payload)
+		n := toolNameRestorer.restoreEvent(upstream, &restored)
+		for _, restoredEvent := range restored[:n] {
 			var event apicompat.AnthropicStreamEvent
-			if err := json.Unmarshal(payload, &event); err != nil {
+			if err := json.Unmarshal(restoredEvent, &event); err != nil {
 				continue
 			}
 
 			// Forward received usage regardless of the client stream_options.
 			// The intermediate Responses converter synthesizes usage even when absent.
-			ccState.IncludeUsage = ccState.IncludeUsage || anthropicChatStreamHasUsage(&event, string(payload))
+			ccState.IncludeUsage = ccState.IncludeUsage || anthropicChatStreamHasUsage(&event, payload)
 
-			observer.ObserveAnthropic(payload)
-			stream.observe(&event, string(payload))
+			observer.ObserveAnthropic(upstream)
+			stream.observe(&event, payload)
 			if stream.upstreamErrType != "" {
 				break
 			}

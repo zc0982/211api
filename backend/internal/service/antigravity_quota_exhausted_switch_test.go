@@ -56,6 +56,13 @@ func runQuotaExhaustedLoop(t *testing.T, c *gin.Context, account *Account, body 
 			return nil
 		},
 	})
+	for _, call := range repo.modelRateLimitCalls {
+		if call.modelKey != creditsExhaustedKey {
+			out.cooled++
+			out.cooledFor = http.StatusTooManyRequests
+			break
+		}
+	}
 	out.calls = upstream.calls
 	if out.result != nil && out.result.resp != nil {
 		_ = out.result.resp.Body.Close()

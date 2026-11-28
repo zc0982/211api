@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -698,6 +699,9 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		// Convert to Responses events
 		events := apicompat.AnthropicEventToResponsesEvents(event, state)
 		for _, evt := range events {
+			if state.PreserveThinkingSignatures {
+				evt = restoreSignedThinkingSummary(c, evt)
+			}
 			payload, err := json.Marshal(evt)
 			if err != nil {
 				logger.L().Warn("forward_as_responses stream: failed to marshal event",
@@ -706,7 +710,6 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 				)
 				continue
 			}
-			payload = reverseToolNamesIfPresent(c, payload)
 			payloads, _, err := clientToolRestorer.RestoreEvent(payload)
 			if err != nil {
 				logger.L().Warn("forward_as_responses stream: failed to restore client tools",
@@ -739,12 +742,14 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		}
 		if finalEvents := apicompat.FinalizeAnthropicResponsesStream(state); len(finalEvents) > 0 {
 			for _, evt := range finalEvents {
+				if state.PreserveThinkingSignatures {
+					evt = restoreSignedThinkingSummary(c, evt)
+				}
 				sse, err := apicompat.ResponsesEventToSSE(evt)
 				if err != nil {
 					continue
 				}
-				out := reverseToolNamesIfPresentString(c, sse)
-				fmt.Fprint(c.Writer, out) //nolint:errcheck
+				fmt.Fprint(c.Writer, sse) //nolint:errcheck
 			}
 			c.Writer.Flush()
 		}
@@ -773,15 +778,16 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 		}
 
 		var restored [2][]byte
+		upstream := streamEventBytes(payload)
 		n := 1
-		if toolNameRestorer == nil {
-			restored[0] = streamEventBytes(payload)
+		if state.PreserveThinkingSignatures && isAnthropicSignedThinkingEvent(upstream) {
+			restored[0] = upstream
 		} else {
-			n = toolNameRestorer.restoreInto(streamEventBytes(payload), &restored)
+			n = toolNameRestorer.restoreEvent(upstream, &restored)
 		}
-		for _, payload := range restored[:n] {
+		for _, restoredEvent := range restored[:n] {
 			var event apicompat.AnthropicStreamEvent
-			if err := json.Unmarshal(payload, &event); err != nil {
+			if err := json.Unmarshal(restoredEvent, &event); err != nil {
 				logger.L().Warn("forward_as_responses stream: failed to parse event",
 					zap.Error(err),
 					zap.String("request_id", requestID),
@@ -790,8 +796,8 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 				continue
 			}
 
-			observer.ObserveAnthropic(payload)
-			stream.observe(&event, string(payload))
+			observer.ObserveAnthropic(upstream)
+			stream.observe(&event, payload)
 			if stream.upstreamErrType != "" {
 				break
 			}
@@ -804,6 +810,55 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 
 	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
 	return finalizeStream()
+}
+
+func isAnthropicSignedThinkingEvent(payload []byte) bool {
+	switch gjson.GetBytes(payload, "type").String() {
+	case "content_block_start":
+		kind := gjson.GetBytes(payload, "content_block.type").String()
+		return kind == "thinking" || kind == "redacted_thinking"
+	case "content_block_delta":
+		kind := gjson.GetBytes(payload, "delta.type").String()
+		return kind == "thinking_delta" || kind == "signature_delta"
+	}
+	return false
+}
+
+// The signed envelope must round-trip with the provider's original text and signature.
+// Only restore the visible reasoning summary on its way out of the converter.
+func restoreSignedThinkingSummary(c *gin.Context, event apicompat.ResponsesStreamEvent) apicompat.ResponsesStreamEvent {
+	if event.Type == "response.reasoning_summary_text.delta" {
+		event.Delta = reverseToolNamesIfPresentString(c, event.Delta)
+	}
+	restoreItem := func(item apicompat.ResponsesOutput) apicompat.ResponsesOutput {
+		item.Summary = slices.Clone(item.Summary)
+		for i := range item.Summary {
+			item.Summary[i].Text = reverseToolNamesIfPresentString(c, item.Summary[i].Text)
+		}
+		return item
+	}
+	if event.Item != nil && len(event.Item.Summary) > 0 {
+		item := restoreItem(*event.Item)
+		event.Item = &item
+	}
+	if event.Response != nil {
+		var response *apicompat.ResponsesResponse
+		for i, item := range event.Response.Output {
+			if len(item.Summary) == 0 {
+				continue
+			}
+			if response == nil {
+				copy := *event.Response
+				copy.Output = slices.Clone(copy.Output)
+				response = &copy
+			}
+			response.Output[i] = restoreItem(item)
+		}
+		if response != nil {
+			event.Response = response
+		}
+	}
+	return event
 }
 
 // appendRawJSON appends a JSON fragment string to existing raw JSON.

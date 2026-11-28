@@ -437,19 +437,20 @@ func (s *AntigravityGatewayService) TestConnectionWithPrompt(ctx context.Context
 	// 复用 antigravityRetryLoop：完整的重试 / credits overages / 智能重试
 	prefix := fmt.Sprintf("[antigravity-Test] account=%d(%s)", account.ID, account.Name)
 	p := antigravityRetryLoopParams{
-		ctx:            ctx,
-		prefix:         prefix,
-		account:        account,
-		proxyURL:       proxyURL,
-		accessToken:    accessToken,
-		action:         "streamGenerateContent",
-		body:           requestBody,
-		c:              nil, // 无 gin.Context → 跳过 ops 追踪
-		httpUpstream:   s.httpUpstream,
-		settingService: s.settingService,
-		accountRepo:    s.accountRepo,
-		requestedModel: modelID,
-		handleError:    testConnectionHandleError,
+		ctx:               ctx,
+		prefix:            prefix,
+		account:           account,
+		proxyURL:          proxyURL,
+		accessToken:       accessToken,
+		action:            "streamGenerateContent",
+		body:              requestBody,
+		c:                 nil, // 无 gin.Context → 跳过 ops 追踪
+		httpUpstream:      s.httpUpstream,
+		settingService:    s.settingService,
+		accountRepo:       s.accountRepo,
+		requestedModel:    modelID,
+		handleError:       testConnectionHandleError,
+		skipQuotaCooldown: true,
 	}
 
 	result, err := s.antigravityRetryLoop(p)

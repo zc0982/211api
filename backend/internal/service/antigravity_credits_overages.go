@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
+	"go.uber.org/zap"
 )
 
 const (
@@ -141,7 +142,7 @@ func resolveCreditsOveragesModelKey(ctx context.Context, account *Account, upstr
 }
 
 // shouldMarkCreditsExhausted 判断一次 credits 请求失败是否应标记为 credits 耗尽。
-func shouldMarkCreditsExhausted(resp *http.Response, respBody []byte, reqErr error) bool {
+func shouldMarkCreditsExhausted(resp *http.Response, respBody []byte, reqErr error, logInvalidDelay bool) bool {
 	if reqErr != nil || resp == nil {
 		return false
 	}
@@ -151,7 +152,7 @@ func shouldMarkCreditsExhausted(resp *http.Response, respBody []byte, reqErr err
 	// 注意：不再检查 isURLLevelRateLimit。此函数仅在积分重试失败后调用，
 	// 如果注入 enabledCreditTypes 后仍返回 "Resource has been exhausted"，
 	// 说明积分也已耗尽，应该标记。clearCreditsExhausted 会在后续成功时自动清除。
-	if info := parseAntigravitySmartRetryInfo(respBody); info != nil {
+	if info := parseAntigravitySmartRetryInfoWithDiagnostics(respBody, logInvalidDelay); info != nil {
 		return false
 	}
 	bodyLower := strings.ToLower(string(respBody))
@@ -163,23 +164,15 @@ func shouldMarkCreditsExhausted(resp *http.Response, respBody []byte, reqErr err
 	return false
 }
 
-type creditsOveragesRetryResult struct {
-	handled bool
-	resp    *http.Response
-}
-
 // attemptCreditsOveragesRetry 在确认免费配额耗尽后，尝试注入 AI Credits 继续请求。
 func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(
 	p antigravityRetryLoopParams,
 	baseURL string,
 	modelName string,
-	waitDuration time.Duration,
-	originalStatusCode int,
-	respBody []byte,
-) *creditsOveragesRetryResult {
+) *http.Response {
 	creditsBody := injectEnabledCreditTypes(p.body)
 	if creditsBody == nil {
-		return &creditsOveragesRetryResult{handled: false}
+		return nil
 	}
 	modelKey := resolveCreditsOveragesModelKey(p.ctx, p.account, modelName, p.requestedModel)
 	logger.LegacyPrintf("service.antigravity_gateway", "%s status=429 credit_overages_retry model=%s account=%d (injecting enabledCreditTypes)",
@@ -187,9 +180,8 @@ func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(
 
 	creditsReq, err := antigravity.NewAPIRequestWithURL(p.ctx, baseURL, p.action, p.accessToken, creditsBody)
 	if err != nil {
-		logger.LegacyPrintf("service.antigravity_gateway", "%s credit_overages_failed model=%s account=%d build_request_err=%v",
-			p.prefix, modelKey, p.account.ID, err)
-		return &creditsOveragesRetryResult{handled: true}
+		(antigravityQuotaDiagnostic{}).log("credit_overages_request_build_failed", p.account.ID).Info("Antigravity could not build credits retry")
+		return nil
 	}
 
 	creditsResp, err := p.httpUpstream.Do(creditsReq, p.proxyURL, p.account.ID, p.account.Concurrency)
@@ -197,11 +189,11 @@ func (s *AntigravityGatewayService) attemptCreditsOveragesRetry(
 		s.clearCreditsExhausted(p.ctx, p.account)
 		logger.LegacyPrintf("service.antigravity_gateway", "%s status=%d credit_overages_success model=%s account=%d",
 			p.prefix, creditsResp.StatusCode, modelKey, p.account.ID)
-		return &creditsOveragesRetryResult{handled: true, resp: creditsResp}
+		return creditsResp
 	}
 
-	s.handleCreditsRetryFailure(p.ctx, p.prefix, modelKey, p.account, creditsResp, err)
-	return &creditsOveragesRetryResult{handled: true}
+	s.handleCreditsRetryFailure(p.ctx, p.prefix, modelKey, p.account, creditsResp, err, true)
+	return nil
 }
 
 func (s *AntigravityGatewayService) handleCreditsRetryFailure(
@@ -211,6 +203,7 @@ func (s *AntigravityGatewayService) handleCreditsRetryFailure(
 	account *Account,
 	creditsResp *http.Response,
 	reqErr error,
+	quotaPath bool,
 ) {
 	var creditsRespBody []byte
 	creditsStatusCode := 0
@@ -222,14 +215,23 @@ func (s *AntigravityGatewayService) handleCreditsRetryFailure(
 		}
 	}
 
-	if shouldMarkCreditsExhausted(creditsResp, creditsRespBody, reqErr) && account != nil {
+	if account == nil {
+		return
+	}
+	markedExhausted := shouldMarkCreditsExhausted(creditsResp, creditsRespBody, reqErr, !quotaPath)
+	if markedExhausted {
 		s.setCreditsExhausted(ctx, account)
+	}
+	if quotaPath {
+		parseAntigravityQuotaDiagnostic(creditsResp, creditsRespBody).log("credit_overages_failed", account.ID).
+			Info("Antigravity credits retry failed", zap.Bool("marked_exhausted", markedExhausted), zap.Bool("transport_error", reqErr != nil))
+		return
+	}
+	if markedExhausted {
 		logger.LegacyPrintf("service.antigravity_gateway", "%s credit_overages_failed model=%s account=%d marked_exhausted=true status=%d body=%s",
 			prefix, modelKey, account.ID, creditsStatusCode, truncateForLog(creditsRespBody, 200))
 		return
 	}
-	if account != nil {
-		logger.LegacyPrintf("service.antigravity_gateway", "%s credit_overages_failed model=%s account=%d marked_exhausted=false status=%d err=%v body=%s",
-			prefix, modelKey, account.ID, creditsStatusCode, reqErr, truncateForLog(creditsRespBody, 200))
-	}
+	logger.LegacyPrintf("service.antigravity_gateway", "%s credit_overages_failed model=%s account=%d marked_exhausted=false status=%d err=%v body=%s",
+		prefix, modelKey, account.ID, creditsStatusCode, reqErr, truncateForLog(creditsRespBody, 200))
 }

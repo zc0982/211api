@@ -1105,7 +1105,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 		for _, rest := range toolNameRestorer.flush() {
 			block := "event: content_block_delta\ndata: " + string(rest) + "\n\n"
-			_, _ = io.WriteString(w, reverseToolNamesIfPresentString(c, block))
+			_, _ = io.WriteString(w, block)
 		}
 		flusher.Flush()
 	}
@@ -1118,11 +1118,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		// clientDisconnected 守卫跳过。
 	}
 
-	writeRestoredBlock := func(block string) {
+	writeBlock := func(block string) {
 		if clientDisconnected {
 			return
 		}
-		if _, werr := io.WriteString(w, reverseToolNamesIfPresentString(c, block)); werr != nil {
+		if _, werr := io.WriteString(w, block); werr != nil {
 			markDisconnected()
 			return
 		}
@@ -1140,7 +1140,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			markDisconnected()
 			return
 		}
-		if _, werr := w.Write(reverseToolNamesIfPresent(c, ev)); werr != nil {
+		if _, werr := w.Write(ev); werr != nil {
 			markDisconnected()
 			return
 		}
@@ -1245,13 +1245,13 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 
 				if toolNameRestorer == nil {
 					for _, block := range outputBlocks {
-						writeRestoredBlock(block)
+						writeBlock(reverseToolNamesIfPresentString(c, block))
 					}
 				} else {
 					for _, block := range outputBlocks {
 						dataAt := strings.Index(block, "data:")
 						if dataAt < 0 {
-							writeRestoredBlock(block)
+							writeBlock(reverseToolNamesIfPresentString(c, block))
 							continue
 						}
 						start := dataAt + len("data:")
@@ -1264,10 +1264,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 						}
 						payload := streamEventBytes(block[start:end])
 						var restored [2][]byte
-						n := toolNameRestorer.restoreInto(payload, &restored)
+						n := toolNameRestorer.restoreEvent(payload, &restored)
 						for i, ev := range restored[:n] {
 							if i == n-1 && bytes.Equal(ev, payload) {
-								writeRestoredBlock(block)
+								writeBlock(block)
 								continue
 							}
 							prefix := block[:start]

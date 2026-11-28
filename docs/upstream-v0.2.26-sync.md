@@ -69,3 +69,33 @@ PR #115 进入 fork main 后，通过普通合并纳入 `9453e452181277695402f99
 - Node 24.19.0 和 pnpm 9.15.9。`pnpm --dir frontend install --frozen-lockfile` 成功。定向 Vitest 通过 77 项，包含用户桌面表和手机卡片、管理员 XLSX 及渠道开关。纳入 PR #115 后以两 worker 执行 `make test-frontend`，lint、类型检查和 154 个文件的 1,997 项测试全部通过，包含首页导航。`pnpm --dir frontend build` 和 `go test -p=2 -tags embed ./internal/web` 通过。
 - 版本完整性和集成包声明检查通过。复跑 `make -C backend test-security`，govulncheck 1.10.0 报告项目代码可达漏洞 0，另有 1 项导入包和 7 项依赖模块的不可达发现。`pnpm --dir frontend audit --prod --audit-level=high --json` 配合 `tools/check_pnpm_audit_exceptions.py` 校验现有 2 项 high 例外，门禁通过。
 - 以 `CGO_ENABLED=0 go build -p=2 -tags embed ./cmd/server` 生成发行二进制，在本机两个共享隔离 PostgreSQL、Redis 的实例验证列表与详情。覆盖允许显示、开关关闭、未观测及与请求模型相同四笔合成记录。通过 SQL 修改开关以绕开通知，两实例下一次读取均即时撤权，重新开启后只恢复同一笔记录。两实例均读到相同的 306 项迁移账册。真实 Chromium 在 1366 × 880 桌面表与 390 × 844 手机卡片均只展示一条获准的实际模型。手机字段横坐标 242–357 px，页面宽度保持 390 px。
+
+## PR #116 第二轮审查修订
+
+本轮核验基线为 `41a17074801a6a6ff1a4720c5585c644eddc47f4`。保留首轮六项修订。
+
+### 图像风控留存
+
+ASH 接受现有的管理员留证行为。图像网关只对 HTTP 400 且带允许的结构化供应商安全错误码或结构化 `response.incomplete` 安全原因的终态拒绝建立留证。普通 `moderation` 文案和从文案推断的拒绝均不会入风控日志，即使推断拒绝返回兼容的 400。留证还要求 `risk_control_enabled` 开启且请求组、模型命中配置范围。事前内容审核的启用、模式和采样设置独立于此留证。
+
+记录包含应用请求 ID、用户 ID 与邮箱、API Key ID 与名称、组 ID 与名称、入口、供应商、模型、动作及时间。提示词片段先经现有模式脱敏，再截至 240 个 Unicode 字符。供应商 HTTP 状态、类型、代码、上游请求 ID 和消息合并后经同一脱敏器处理，再截至 960 个字符。脱敏覆盖符合模式的 URL、凭证和标识，邮箱及其他业务标识仍可识别。记录经过现有异步队列，以 `image_safety`、`risk_control_log_only` 写入。管理员在「风控中心」`/admin/risk-control` 查看，对应 `GET /api/v1/admin/risk-control/logs` 受管理员认证约束。该动作仅留证，哈希封禁、自动封号计数和邮件动作均保持关闭。
+
+### Antigravity 配额耗尽
+
+- 明确配额换号、相关冷却和积分重试失败先从响应解析 HTTP 状态、已识别的供应商状态和原因码、上游请求 ID 及冷却字段。请求级 Ops 和系统日志写入允许的结构化字段与固定理由。未知协议值省略，响应正文、消息和传输错误原文不会进入这条路径的诊断。冷却诊断细节仍受既有日志选项控制，其他错误路径保留原配置和行为。
+- 冻结提交的 `TestAntigravityQuotaSwitch_DiagnosticsExcludeBothResponseBodies` 退出 1。系统日志捕获到原配额冷却和积分请求失败各自的合成正文标记。候选的同一用例检查默认启用正文诊断时，两个响应的标记均未出现，同时校验换号、冷却及积分失败各条记录的状态、原因码、请求 ID 和固定理由。
+- 同时收到 `QUOTA_EXHAUSTED` 和 `RATE_LIMIT_EXCEEDED` 时，配额分支优先。即使有效 `RetryInfo` 低于 7 秒阈值，也在返回换号信号前先写模型冷却，再用 Redis 单键原子比较删除尝试清理失败账号的绑定。优先使用结构化模型提示，再用已映射的模型与请求模型回退，模型均不可用时回退为账号冷却。没有可用重置时间时沿用默认冷却；消息型裸 429 仍遵守每个请求最多冷却一个账号的限制。纯模型限流继续使用原有重试阈值。
+- 冻结提交的 `TestIndependentQuotaSwitchShortMixedDelayStillCools` 退出 1。2 秒响应在比较删除之前未写入模型冷却，30 秒分支通过。候选覆盖 2 秒和 30 秒两侧的顺序、无重试时间的模型与账号回退，以及真实 Redis 中健康绑定及剩余 TTL。
+
+### Anthropic SSE 工具名还原
+
+- 冻结提交的 `TestHandleStreamingResponse_RestoresGeneratedToolAliasesOnce` 使用请求侧生成的两级别名。工具 `read` 的别名是 `analyze_rea00`，原名为 `analyze_rea00` 的工具得到 `invoke_ana01`。原生 `/v1/messages` 的工具声明还原正确，但 `text_delta` 与 `input_json_delta` 里的 `invoke_ana01` 经第二次映射误变成 `read`，测试退出 1。`gateway_tool_rewrite.go:64–93` 的生成器没有原名与他工具别名互斥约束，`gateway_upstream_response.go:1143` 对已经由 `restoreInto` 修改的事件再次执行映射。`TestAnthropicCompatStreaming_RestoresGeneratedToolAliasesOnce` 也在冻结树的 Chat Completions 和 Responses 两个转换出口复现。
+- 归因于上游 `30fe563b1fc97fb73891abdc81f8403b8b339ebe`。Fork 首父 `34133e668f112412e9625be40c01e4bb9a1f3eaf` 尚无该流式还原器，上游父提交 `f53641e53c8da5efd959595c1eac696bdc0a3a57` 和首次同步合并 `64e7fb9650620165188fb41b802a349e1259b25d` 都保留同样的重复映射分支。
+- 统一在原生发送或协议转换前完成还原。已处理的 delta 载荷直接写出，同事件的其他原始字段、工具声明和尚待补发的缓冲仍按既有映射处理。Chat Completions 和 Responses 转换器在输入侧完成还原，以保证 Responses 分片、完成帧和累积的最终结果一致。签名推理的原始文本和签名保留在封装里，仅还原可见的 reasoning 摘要。错误仍使用原始诊断输入，原生 SSE 的 `[DONE]` 与元数据转发规则保持原样。
+
+### 第二轮验证
+
+- Go 1.27.4。冻结树上的单测通过 Go `-overlay` 装载新用例，初始化与业务依赖使用本地测试桩，退出码 1 来自上述断言。用例保留在 `antigravity_quota_cooldown_test.go` 和 `gateway_tool_rewrite_once_test.go`，可用 `go test -p=2 -tags=unit -count=1 -v -run 'Test(IndependentQuotaSwitch|AntigravityQuotaSwitch|HandleStreamingResponse_RestoresGeneratedToolAliasesOnce|AnthropicCompatStreaming_RestoresGeneratedToolAliasesOnce|HandleResponsesStreamingResponse_RestoresVisibleSignedThinkingOnly)' ./internal/service` 复验候选。
+- 上述定向用例和同一组 `-race` 复验均通过。扩大 `-race` 到相邻 Antigravity、Anthropic 流式与兼容转发用例后也通过。`golangci-lint run --timeout=30m`（2.14.0）报告 0 个问题。`CGO_ENABLED=0 go build -p=2 -tags embed ./cmd/server` 通过，二进制版本输出为 `0.2.26`。`make test-security` 通过，govulncheck 1.10.0 报告 0 个项目代码可达漏洞。
+- `go test -p=2 -tags=unit -count=1 ./internal/service ./internal/handler ./internal/handler/dto ./internal/pkg/apicompat` 四个包全量通过。lint 等价调整后复跑定向单测、定向 race 和 handler、DTO、API 兼容包，全部通过。
+- 隔离真实 Redis 的 `TestGatewayCacheSuite/TestCompareAndDeleteSessionAccountIDPreservesHealthyBinding` 通过，匹配失败账号时删除，已改绑时保留值和 TTL。`make test-version-integrity test-integration-pkgs-check`、`go mod verify`、发布交付完整性脚本及后端 embed 测试通过。迁移目录和 runner 与 fork main `9453e452181277695402f999ca43aa694e17fe70` 一致。依赖清单、前端源码和锁文件相对首轮 head 无差异。
