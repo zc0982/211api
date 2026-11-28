@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 	"unsafe"
 
@@ -35,6 +36,7 @@ var toolNameStreamDeltaFields = map[string]string{
 var (
 	sseContentBlockDeltaBytes = []byte("content_block_delta")
 	sseContentBlockStopBytes  = []byte("content_block_stop")
+	sseContentBlockStartBytes = []byte("content_block_start")
 )
 
 type toolNameStreamCarry struct {
@@ -142,7 +144,7 @@ func (r *toolNameStreamRestorer) restoreInto(data []byte, out *[2][]byte) int {
 // 结束时 flush 已经还原的事件可直接写出。
 func (r *toolNameStreamRestorer) restoreEvent(data []byte, out *[2][]byte) int {
 	if r == nil {
-		out[0] = restoreToolNamesInBytes(data, nil)
+		out[0] = restoreToolNamesInEvent(data, nil)
 		return 1
 	}
 	n := r.restoreInto(data, out)
@@ -150,9 +152,72 @@ func (r *toolNameStreamRestorer) restoreEvent(data []byte, out *[2][]byte) int {
 		out[0] = restoreToolNamesInBytes(out[0], r.rw)
 	}
 	if n > 0 && bytes.Equal(out[n-1], data) {
-		out[n-1] = restoreToolNamesInBytes(data, r.rw)
+		out[n-1] = restoreToolNamesInEvent(data, r.rw)
 	}
 	return n
+}
+
+// restoreToolNamesInEvent 还原一条未经 restoreInto 改写的事件。content_block_start 里
+// tool_use 块的 name 是结构化字段：上游可能把其中的 ASCII 写成 \u 转义，原文字节对不上
+// 假名，所以先按 JSON 解码出值，再整体映射一次。名字以外的字节和其余事件照旧走字节映射。
+// data 可能是只读视图，改写时另建切片，不写入 data。
+func restoreToolNamesInEvent(data []byte, rw *ToolNameRewrite) []byte {
+	name, ok := toolUseStartName(data)
+	if !ok {
+		return restoreToolNamesInBytes(data, rw)
+	}
+	end := name.Index + len(name.Raw)
+	prefix := restoreToolNamesInBytes(data[:name.Index], rw)
+	suffix := restoreToolNamesInBytes(data[end:], rw)
+	real, renamed := restoreToolNameValue(name.String(), rw)
+	if !renamed && bytes.Equal(prefix, data[:name.Index]) && bytes.Equal(suffix, data[end:]) {
+		return data
+	}
+	next := make([]byte, 0, len(prefix)+len(real)+len(name.Raw)+len(suffix)+2)
+	next = append(next, prefix...)
+	if renamed {
+		next = appendJSONText(next, real)
+	} else {
+		next = append(next, name.Raw...)
+	}
+	return append(next, suffix...)
+}
+
+// toolUseStartName 返回 content_block_start 事件里 tool_use 块的 name 字段，Index 相对
+// data，Raw 含两侧引号。不是这类事件、name 不是字符串或定位不到原文时返回 false。
+func toolUseStartName(data []byte) (gjson.Result, bool) {
+	if !bytes.Contains(data, sseContentBlockStartBytes) {
+		return gjson.Result{}, false
+	}
+	view := openAIWSPayloadStringView(data)
+	if gjson.Get(view, "type").String() != "content_block_start" ||
+		gjson.Get(view, "content_block.type").String() != "tool_use" {
+		return gjson.Result{}, false
+	}
+	name := gjson.Get(view, "content_block.name")
+	if name.Type != gjson.String || name.Index <= 0 || name.Index+len(name.Raw) > len(view) ||
+		view[name.Index:name.Index+len(name.Raw)] != name.Raw {
+		return gjson.Result{}, false
+	}
+	return name, true
+}
+
+// restoreToolNameValue 把解码后的完整工具名映射回真名，是 sanitizeToolName 的逆：先按
+// 本请求的假名精确匹配，再试静态前缀。结果不再参与查找，真名恰好是他工具的假名时也只映射一次。
+func restoreToolNameValue(name string, rw *ToolNameRewrite) (string, bool) {
+	if rw != nil {
+		for _, pair := range rw.ReverseOrdered {
+			if fake, real := pair[0], pair[1]; fake != "" && fake != real && name == fake {
+				return real, true
+			}
+		}
+	}
+	for prefix, replacement := range staticToolNameRewrites {
+		if rest, ok := strings.CutPrefix(name, replacement); ok {
+			return prefix + rest, true
+		}
+	}
+	return name, false
 }
 
 // setStreamDeltaField 插入还原过的 emit，只在载荷以外的原始字段执行普通映射。

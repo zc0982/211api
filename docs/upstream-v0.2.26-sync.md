@@ -99,3 +99,17 @@ ASH 接受现有的管理员留证行为。图像网关只对 HTTP 400 且带允
 - 上述定向用例和同一组 `-race` 复验均通过。扩大 `-race` 到相邻 Antigravity、Anthropic 流式与兼容转发用例后也通过。`golangci-lint run --timeout=30m`（2.14.0）报告 0 个问题。`CGO_ENABLED=0 go build -p=2 -tags embed ./cmd/server` 通过，二进制版本输出为 `0.2.26`。`make test-security` 通过，govulncheck 1.10.0 报告 0 个项目代码可达漏洞。
 - `go test -p=2 -tags=unit -count=1 ./internal/service ./internal/handler ./internal/handler/dto ./internal/pkg/apicompat` 四个包全量通过。lint 等价调整后复跑定向单测、定向 race 和 handler、DTO、API 兼容包，全部通过。
 - 隔离真实 Redis 的 `TestGatewayCacheSuite/TestCompareAndDeleteSessionAccountIDPreservesHealthyBinding` 通过，匹配失败账号时删除，已改绑时保留值和 TTL。`make test-version-integrity test-integration-pkgs-check`、`go mod verify`、发布交付完整性脚本及后端 embed 测试通过。迁移目录和 runner 与 fork main `9453e452181277695402f999ca43aa694e17fe70` 一致。依赖清单、前端源码和锁文件相对首轮 head 无差异。
+
+## PR #116 第三轮审查修订
+
+本轮核验基线为 `afe7d217d8ab0c5ae71a627797b3495e84b77a6e`，只处理第二轮复审余下的一项 P2，保留前两轮修订。
+
+### 转义工具名还原
+
+- 上游可以把 `content_block_start.content_block.name` 的部分 ASCII 写成 JSON `\u` 转义，例如把别名 `invoke_rev01` 的首字母写成 `\u0069`。冻结提交对非 delta 事件只在未解码的原始字节上查找别名，第二轮又删去了转换出口在重新编码之后的替换。Chat Completions 和 Responses 因此把工具 `review_tool` 输出为 `invoke_rev01`。`TestIndependentCompatEscapedToolNameRestored` 在冻结提交退出 1，在 `41a17074801a6a6ff1a4720c5585c644eddc47f4` 通过。原生 `/v1/messages` 在两个提交上都原样透传转义别名，`TestNativeEscapedToolNameRestored` 均退出 1。
+- `restoreEvent` 遇到 tool_use 块的 `content_block_start` 时，先按 JSON 解码出 `name` 的值，再整体映射一次：先精确匹配本请求的假名，再试静态前缀，映射结果不再参与查找。名字以外的字节照旧走字节映射。原生和两个转换出口共用这一入口，delta 载荷仍只由 `restoreInto` 还原一次。
+
+### 第三轮验证
+
+- Go 1.27.4。新用例在 `review_sse_test.go`：`TestIndependentCompatEscapedToolNameRestored`、`TestNativeEscapedToolNameRestored`、`TestEscapedToolUseNameMappedOnce` 和 `TestEscapedStaticToolUseNameRestored`。同一个工具名以普通写法和转义写法各出现一次，三个出口的工具声明和最终输出都是 `review_tool`；客户端每个 data JSON 解码后都不含别名。真名恰好是他工具别名时，转义写法也只映射一次。第二轮的 `TestHandleStreamingResponse_RestoresGeneratedToolAliasesOnce` 和 `TestAnthropicCompatStreaming_RestoresGeneratedToolAliasesOnce` 继续通过。
+- `make -C backend test-unit` 全量通过。`go test -tags=unit -race -count=1 ./internal/service ./internal/handler` 通过。`golangci-lint run --timeout=30m`（2.14.0）报告 0 个问题。`pnpm --dir frontend build` 后 `CGO_ENABLED=0 go build -p=2 -tags embed ./cmd/server` 通过，二进制版本输出为 `0.2.26`，`go test -p=2 -tags embed ./internal/web` 通过。
