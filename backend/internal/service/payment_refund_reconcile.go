@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,8 @@ type manualRefundVerification struct {
 	gatewayRefundID            string
 }
 
+var gatewayRefundIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,120}$`)
+
 func (s *PaymentService) GetManualRefundDetails(ctx context.Context, orderID int64) (*ManualRefundDetails, error) {
 	_, details, err := s.loadManualRefundPlan(ctx, orderID, "", false)
 	return details, err
@@ -77,7 +80,7 @@ func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actor
 	}
 	gatewayRefundID := strings.TrimSpace(req.GatewayRefundID)
 	if details.gateway != nil {
-		if !validGatewayRefundID(gatewayRefundID) {
+		if !gatewayRefundIDPattern.MatchString(gatewayRefundID) {
 			return infraerrors.Conflict("REFUND_GATEWAY_PROOF_REQUIRED", "provide the refund identifier from the original gateway")
 		}
 		result, err := s.queryRefundAttempt(ctx, p, details.gateway, gatewayRefundID, details.requestedAt, true)
@@ -101,12 +104,6 @@ func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actor
 	}
 	_, err = s.finalizeRefundFailed(ctx, p, errors.New("gateway rejection verified by administrator"))
 	return err
-}
-
-func validGatewayRefundID(id string) bool {
-	return id != "" && len(id) <= 120 && strings.IndexFunc(id, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-')
-	}) == -1
 }
 
 func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64, attemptID string, settle bool) (*RefundPlan, *ManualRefundDetails, error) {
