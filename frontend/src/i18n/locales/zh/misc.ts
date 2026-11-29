@@ -544,7 +544,7 @@ export default {
       REFUND_RECONCILIATION_LOGIN_REQUIRED: "请以管理员身份登录后核对退款。",
       REFUND_REPLAY_AVAILABLE: "当前仍可安全恢复原退款，请先查询该次退款。",
       REFUND_EVIDENCE_CONFLICT: "网关返回的退款凭证与原尝试不一致。请与商户核对后查询原退款。",
-      REFUND_LOOKUP_UNRESOLVED: "网关查证尚未完成，请先查询原退款再核对。",
+      REFUND_LOOKUP_UNRESOLVED: "这次退款仍待核实。请保留原尝试信息，联系商户或网关取得可核验的结果。",
       REFUND_GATEWAY_PROOF_REQUIRED: "请提供可从原网关验证最终结果的退款编号。",
       REFUND_OUTCOME_MISMATCH: "所选结果与已核实的网关记录不一致。",
       INVALID_MERCHANT_REFUND_RECORD: "请填写已核验的商户支持工单号或结算报告编号。",

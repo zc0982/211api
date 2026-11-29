@@ -98,7 +98,7 @@ export default {
       REFUND_RECONCILIATION_LOGIN_REQUIRED: "管理者としてログインして返金を照合してください。",
       REFUND_REPLAY_AVAILABLE: "安全に再送できる期間内です。元の返金を照会してください。",
       REFUND_EVIDENCE_CONFLICT: "決済サービスの返金記録が元の試行と一致しません。加盟店で確認してから元の返金を照会してください。",
-      REFUND_LOOKUP_UNRESOLVED: "決済サービスの照会が完了していません。元の返金を照会してから照合してください。",
+      REFUND_LOOKUP_UNRESOLVED: "この返金は保留中です。元の返金試行の情報を保存し、加盟店または決済サービスに確認可能な結果を問い合わせてください。",
       REFUND_GATEWAY_PROOF_REQUIRED: "元の決済サービスで最終結果を確認できる返金IDを入力してください。",
       REFUND_OUTCOME_MISMATCH: "選択した結果が、照会した決済サービスの記録と異なります。",
       INVALID_MERCHANT_REFUND_RECORD: "確認済みの加盟店サポート案件番号または精算レポート番号を入力してください。",

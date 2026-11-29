@@ -520,7 +520,7 @@ export default {
       REFUND_RECONCILIATION_LOGIN_REQUIRED: "Sign in as an administrator to reconcile a refund.",
       REFUND_REPLAY_AVAILABLE: "Query the original refund while a safe retry is still available.",
       REFUND_EVIDENCE_CONFLICT: "The gateway returned conflicting refund evidence. Query the original attempt after the merchant resolves it.",
-      REFUND_LOOKUP_UNRESOLVED: "A gateway lookup could not be completed. Query the original refund before reconciling it.",
+      REFUND_LOOKUP_UNRESOLVED: "This refund remains pending. Keep the original attempt details and contact the merchant or gateway for a verifiable result.",
       REFUND_GATEWAY_PROOF_REQUIRED: "Provide a gateway refund ID with a verified final result.",
       REFUND_OUTCOME_MISMATCH: "The selected result differs from the gateway record.",
       INVALID_MERCHANT_REFUND_RECORD: "Enter a verified merchant support case or settlement report reference.",
