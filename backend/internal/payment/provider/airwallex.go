@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -292,6 +293,10 @@ func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*pay
 	if strings.TrimSpace(resp.ID) == "" {
 		return nil, fmt.Errorf("airwallex refund: missing refund id")
 	}
+	if req.AttemptID != "" && (resp.RequestID != payload.RequestID || resp.PaymentIntentID != intentID ||
+		!resp.Amount.Equal(amount) || !strings.EqualFold(resp.Currency, a.currency())) {
+		return nil, resp.evidenceConflict()
+	}
 	refundResp := &payment.RefundResponse{
 		RefundID: resp.ID,
 		Status:   airwallexRefundProviderStatus(resp.Status),
@@ -321,28 +326,29 @@ func (a *Airwallex) QueryRefund(ctx context.Context, req payment.RefundQueryRequ
 	}
 	token, err := a.accessToken(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("airwallex auth: %w", err)
+		return nil, airwallexRefundLookupError(err)
 	}
 	var resp airwallexRefund
 	if refundID != "" {
 		if err := a.doJSON(ctx, http.MethodGet, "/pa/refunds/"+url.PathEscape(refundID), token, nil, &resp); err != nil {
-			return nil, fmt.Errorf("airwallex query refund: %w", err)
+			return nil, airwallexRefundLookupError(err)
 		}
 	} else {
-		resp, err = a.findRefundAttempt(ctx, token, req)
+		found, err := a.findRefundAttempt(ctx, token, req)
 		if err != nil {
 			return nil, err
 		}
-		if resp.ID == "" {
+		if found == nil {
 			return &payment.RefundResponse{Status: payment.ProviderStatusPending, AttemptNotFound: true}, nil
 		}
+		resp = *found
 	}
 	if req.AttemptID != "" {
 		expectedID := a.MerchantRefundReference(payment.RefundRequest{TradeNo: req.TradeNo, AttemptID: req.AttemptID})
 		expectedAmount, err := decimal.NewFromString(req.Amount)
-		if err != nil || resp.RequestID != expectedID || resp.PaymentIntentID != req.TradeNo ||
-			resp.ID == "" || !resp.Amount.Equal(expectedAmount) || !strings.EqualFold(resp.Currency, a.currency()) {
-			return nil, fmt.Errorf("airwallex refund does not match the recorded attempt")
+		if err != nil || resp.RequestID != expectedID || resp.PaymentIntentID != req.TradeNo || resp.ID == "" ||
+			(refundID != "" && resp.ID != refundID) || !resp.Amount.Equal(expectedAmount) || !strings.EqualFold(resp.Currency, a.currency()) {
+			return nil, resp.evidenceConflict()
 		}
 	}
 	if resp.ID == "" {
@@ -351,7 +357,7 @@ func (a *Airwallex) QueryRefund(ctx context.Context, req payment.RefundQueryRequ
 	return &payment.RefundResponse{RefundID: resp.ID, Status: airwallexRefundProviderStatus(resp.Status)}, nil
 }
 
-func (a *Airwallex) findRefundAttempt(ctx context.Context, token string, req payment.RefundQueryRequest) (airwallexRefund, error) {
+func (a *Airwallex) findRefundAttempt(ctx context.Context, token string, req payment.RefundQueryRequest) (*airwallexRefund, error) {
 	intentID := strings.TrimSpace(req.TradeNo)
 	expectedID := a.MerchantRefundReference(payment.RefundRequest{TradeNo: intentID, AttemptID: req.AttemptID})
 	query := url.Values{"payment_intent_id": {intentID}, "page_size": {"100"}}
@@ -362,15 +368,18 @@ func (a *Airwallex) findRefundAttempt(ctx context.Context, token string, req pay
 			HasMore bool              `json:"has_more"`
 		}
 		if err := a.doJSON(ctx, http.MethodGet, "/pa/refunds?"+query.Encode(), token, nil, &result); err != nil {
-			return airwallexRefund{}, fmt.Errorf("airwallex query refund attempt: %w", err)
+			return nil, airwallexRefundLookupError(err)
+		}
+		if result.Items == nil {
+			return nil, fmt.Errorf("airwallex query refund: refund list is missing")
 		}
 		for _, item := range result.Items {
 			if item.RequestID == expectedID {
-				return item, nil
+				return &item, nil
 			}
 		}
 		if !result.HasMore {
-			return airwallexRefund{}, nil
+			return nil, nil
 		}
 	}
 }
@@ -498,7 +507,7 @@ func (a *Airwallex) doJSON(ctx context.Context, method, path, token string, payl
 		return err
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return fmt.Errorf("HTTP %d: %s", status, summarizeAirwallexResponse(body))
+		return &airwallexHTTPError{status: status, summary: summarizeAirwallexResponse(body)}
 	}
 	if out == nil || len(bytes.TrimSpace(body)) == 0 {
 		return nil
@@ -507,6 +516,21 @@ func (a *Airwallex) doJSON(ctx context.Context, method, path, token string, payl
 		return fmt.Errorf("parse response: %w", err)
 	}
 	return nil
+}
+
+type airwallexHTTPError struct {
+	status  int
+	summary string
+}
+
+func (e *airwallexHTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.status, e.summary) }
+
+func airwallexRefundLookupError(err error) error {
+	var httpErr *airwallexHTTPError
+	if isRefundTransportUnavailable(err) || errors.As(err, &httpErr) && isRefundLookupRetryStatus(httpErr.status) {
+		return fmt.Errorf("%w: airwallex query refund: %w", payment.ErrRefundLookupUnavailable, err)
+	}
+	return fmt.Errorf("airwallex query refund: %w", err)
 }
 
 func (a *Airwallex) do(req *http.Request) ([]byte, int, error) {
@@ -688,6 +712,11 @@ type airwallexRefund struct {
 	Amount          decimal.Decimal `json:"amount"`
 	Currency        string          `json:"currency"`
 	Status          string          `json:"status"`
+}
+
+func (r airwallexRefund) evidenceConflict() *payment.RefundEvidenceConflict {
+	return &payment.RefundEvidenceConflict{Provider: payment.TypeAirwallex, RefundID: r.ID, RequestID: r.RequestID,
+		TradeNo: r.PaymentIntentID, Amount: r.Amount.String(), Currency: r.Currency, Status: r.Status}
 }
 
 type airwallexWebhookEvent struct {

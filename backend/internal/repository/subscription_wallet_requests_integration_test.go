@@ -223,7 +223,7 @@ func TestSubscriptionWalletGatewayThreeDecimalRequestLifecycle(t *testing.T) {
 				w.WriteHeader(http.StatusGatewayTimeout)
 				return
 			}
-			_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture_full","status":"SETTLED"}`)
+			_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture_full","status":"SETTLED","request_id":%q,"payment_intent_id":%q,"amount":%s,"currency":"KWD"}`, payload.RequestID, intentID, payload.Amount)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds":
 			require.Equal(t, intentID, r.URL.Query().Get("payment_intent_id"))
 			require.EqualValues(t, 1, queryCount.Add(1))

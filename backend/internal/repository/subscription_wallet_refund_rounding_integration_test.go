@@ -57,14 +57,15 @@ func TestSubscriptionWalletRefundGatewayRoundingRequests(t *testing.T) {
 					_, _ = fmt.Fprint(w, `{"id":"int_rounding_fixture","client_secret":"offline-fixture"}`)
 				case "/api/v1/pa/refunds/create":
 					var body struct {
-						Amount json.Number `json:"amount"`
+						Amount    json.Number `json:"amount"`
+						RequestID string      `json:"request_id"`
 					}
 					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
 						http.Error(w, "invalid payload", http.StatusBadRequest)
 						return
 					}
 					gatewayPayouts = append(gatewayPayouts, body.Amount)
-					_, _ = fmt.Fprintf(w, `{"id":"rfd_rounding_%d","status":"SETTLED"}`, len(gatewayPayouts))
+					_, _ = fmt.Fprintf(w, `{"id":"rfd_rounding_%d","status":"SETTLED","request_id":%q,"payment_intent_id":"int_rounding_fixture","amount":%s,"currency":%q}`, len(gatewayPayouts), body.RequestID, body.Amount, tc.currency)
 				default:
 					t.Errorf("unexpected request to isolated gateway: %s", r.URL.Path)
 					w.WriteHeader(http.StatusBadRequest)

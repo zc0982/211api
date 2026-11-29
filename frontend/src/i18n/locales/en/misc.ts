@@ -519,6 +519,7 @@ export default {
       REFUND_BELOW_GATEWAY_UNIT: "The cash portion rounds to zero in the gateway currency. Increase the refund amount.",
       REFUND_RECONCILIATION_LOGIN_REQUIRED: "Sign in as an administrator to reconcile a refund.",
       REFUND_REPLAY_AVAILABLE: "Query the original refund while a safe retry is still available.",
+      REFUND_EVIDENCE_CONFLICT: "The gateway returned conflicting refund evidence. Query the original attempt after the merchant resolves it.",
       REFUND_LOOKUP_UNRESOLVED: "A gateway lookup could not be completed. Query the original refund before reconciling it.",
       INVALID_MERCHANT_REFUND_RECORD: "Enter a verified merchant support case or settlement report reference.",
       REFUND_OUTCOME_NOT_UNKNOWN: "The gateway reported a refund for this attempt. Use the gateway query.",

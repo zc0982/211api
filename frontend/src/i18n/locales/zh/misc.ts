@@ -543,6 +543,7 @@ export default {
       REFUND_BELOW_GATEWAY_UNIT: "现金部分按渠道币种舍入后为零，请增加退款金额。",
       REFUND_RECONCILIATION_LOGIN_REQUIRED: "请以管理员身份登录后核对退款。",
       REFUND_REPLAY_AVAILABLE: "当前仍可安全恢复原退款，请先查询该次退款。",
+      REFUND_EVIDENCE_CONFLICT: "网关返回的退款凭证与原尝试不一致。请与商户核对后查询原退款。",
       REFUND_LOOKUP_UNRESOLVED: "网关查证尚未完成，请先查询原退款再核对。",
       INVALID_MERCHANT_REFUND_RECORD: "请填写已核验的商户支持工单号或结算报告编号。",
       REFUND_OUTCOME_NOT_UNKNOWN: "网关已记录这次退款，请通过网关查询结果。",

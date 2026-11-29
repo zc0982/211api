@@ -12,6 +12,9 @@ import (
 // could establish that it never sent a refund.
 var ErrRefundRejected = errors.New("refund was not accepted")
 
+// ErrRefundLookupUnavailable means the transport could not obtain a usable reply.
+var ErrRefundLookupUnavailable = errors.New("refund lookup is temporarily unavailable")
+
 // PaymentType represents a supported payment method.
 type PaymentType = string
 
@@ -224,7 +227,24 @@ type RefundResponse struct {
 	Status   string // "success", "pending", "failed"
 	// AttemptNotFound means a complete query found no matching refund yet.
 	// It does not establish that the gateway rejected the request.
-	AttemptNotFound bool
+	AttemptNotFound  bool
+	EvidenceConflict *RefundEvidenceConflict
+}
+
+// RefundEvidenceConflict describes a gateway refund record that cannot be
+// matched to the original attempt. It is evidence of a record, never absence.
+type RefundEvidenceConflict struct {
+	Provider  string `json:"provider"`
+	RefundID  string `json:"refundID,omitempty"`
+	RequestID string `json:"requestID,omitempty"`
+	TradeNo   string `json:"tradeNo,omitempty"`
+	Amount    string `json:"amount,omitempty"`
+	Currency  string `json:"currency,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+func (e *RefundEvidenceConflict) Error() string {
+	return e.Provider + " refund does not match the recorded attempt"
 }
 
 // InstanceSelection holds the selected provider instance and its decrypted config.

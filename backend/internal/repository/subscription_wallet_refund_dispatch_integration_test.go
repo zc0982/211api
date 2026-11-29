@@ -48,6 +48,8 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 		{"Airwallex empty lookup completion write failed", payment.TypeAirwallex, false, 3 * time.Minute, true, "RFDON:"},
 		{"Airwallex first SETTLED reply terminal audit failed", payment.TypeAirwallex, true, 3 * time.Minute, true, "initial-final"},
 		{"Airwallex first SETTLED reply receipt failed", payment.TypeAirwallex, true, 3 * time.Minute, true, "initial-receipt"},
+		{"Airwallex conflicting receipt blocks manual settlement", payment.TypeAirwallex, true, 0, true, "lookup-conflict"},
+		{"Stripe conflicting receipt blocks manual settlement and replay", payment.TypeStripe, true, 0, true, "lookup-conflict"},
 		{"Airwallex accepted but hidden from its refund list", payment.TypeAirwallex, true, 0, true, ""},
 		{"Airwallex confirmation followed by ledger rollback and concurrent manual decision", payment.TypeAirwallex, true, 0, true, "REFUND_SUCCESS:"},
 		{"Airwallex query terminal receipt write failed", payment.TypeAirwallex, true, 0, true, "RFRES:"},
@@ -62,7 +64,8 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 			pay, cfg := walletTestCheckoutService(t, client, users, "1", "0", nil)
 			buyer := creditCheckoutFixture(t, ctx, client, users, recharge, 15)
 
-			var stopBeforeHTTP, loseACK, showAirwallexRefund, showStripeRefund, pauseLookup, lookupUnavailable atomic.Bool
+			var stopBeforeHTTP, loseACK, showAirwallexRefund, showStripeRefund, pauseLookup, lookupUnavailable, wrongLookupAmount atomic.Bool
+			var showFailedLookup atomic.Bool
 			var listReads atomic.Int32
 			lookupStarted := make(chan struct{})
 			releaseLookup := make(chan struct{})
@@ -110,7 +113,7 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 					assert.Equal(t, 1.0, requireFixtureAmount(t, body.Amount))
 					requests = append(requests, body.RequestID)
 					outboundPayouts[body.RequestID] = "accepted"
-					_, _ = fmt.Fprint(w, `{"id":"rfd_fixture","status":"SETTLED"}`)
+					_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture","status":"SETTLED","request_id":%q,"payment_intent_id":"pi_refund_fixture","amount":%s,"currency":"USD"}`, body.RequestID, body.Amount)
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds":
 					if lookupUnavailable.Load() {
 						w.WriteHeader(http.StatusServiceUnavailable)
@@ -125,15 +128,33 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 						mu.Lock()
 						key := requests[0]
 						mu.Unlock()
-						_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_fixture","request_id":%q,"amount":1.00,"currency":"USD","payment_intent_id":"pi_refund_fixture","status":"SETTLED"}],"has_more":false}`, key)
+						amount := "1.00"
+						if wrongLookupAmount.Load() {
+							amount = "0.50"
+						}
+						status := "SETTLED"
+						if showFailedLookup.Load() {
+							status = "FAILED"
+						}
+						_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_fixture","request_id":%q,"amount":%s,"currency":"USD","payment_intent_id":"pi_refund_fixture","status":%q}],"has_more":false}`, key, amount, status)
 					} else {
 						_, _ = fmt.Fprint(w, `{"items":[],"has_more":false}`)
 					}
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/refunds":
+					if lookupUnavailable.Load() {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					if showStripeRefund.Load() {
 						mu.Lock()
 						receipt := outboundPayouts[requests[0]]
 						mu.Unlock()
+						if wrongLookupAmount.Load() {
+							receipt = strings.Replace(receipt, `"amount":100`, `"amount":50`, 1)
+						}
+						if showFailedLookup.Load() {
+							receipt = strings.Replace(receipt, `"status":"succeeded"`, `"status":"failed"`, 1)
+						}
 						_, _ = fmt.Fprintf(w, `{"object":"list","data":[%s],"has_more":false,"url":"/v1/refunds"}`, receipt)
 					} else {
 						_, _ = fmt.Fprint(w, `{"object":"list","data":[],"has_more":false,"url":"/v1/refunds"}`)
@@ -277,6 +298,70 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 				return walletAdminRefundRequest(restarted, restartCfg, service.RoleAdmin, http.MethodPost, base+"/query", "")
 			}
 			switch tc.writeFailure {
+			case "lookup-conflict":
+				engine, adminToken, _, _ := walletRealRefundAdminRoutes(t, client, users, restarted, restartCfg)
+				showRecord := func(show bool) {
+					showAirwallexRefund.Store(show)
+					showStripeRefund.Store(show)
+				}
+				showRecord(true)
+				wrongLookupAmount.Store(true)
+				manualBody := fmt.Sprintf(`{"attempt_id":%q,"outcome":"failed","evidence":"merchant support reported a differing amount","merchant_verification_record":"MERCHANT-CASE-491"}`, originalAttempt.RefundAttemptID)
+				lookupPath, manualPath := base+"/query", base+"/reconciliation"
+				discover := lookupPath
+				discoverBody := ""
+				if tc.provider == payment.TypeAirwallex {
+					discover, discoverBody = manualPath, manualBody
+				}
+				conflict := runRefundAdminRoute(engine, http.MethodPost, discover, discoverBody, adminToken, "")
+				require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
+				require.Contains(t, conflict.Body.String(), "REFUND_EVIDENCE_CONFLICT")
+				audit, err := client.PaymentAuditLog.Query().Where(
+					paymentauditlog.OrderIDEQ(strconv.FormatInt(created.OrderID, 10)),
+					paymentauditlog.ActionHasPrefix("RFRES:"+originalAttempt.RefundAttemptID+":"),
+					paymentauditlog.DetailContains(`"status":"conflict"`),
+				).Only(ctx)
+				require.NoError(t, err)
+				require.Contains(t, audit.Detail, `"gatewayAmount":"1.00"`)
+				require.Contains(t, audit.Detail, `"amount":"0.5"`)
+				require.Contains(t, audit.Detail, `"tradeNo":"pi_refund_fixture"`)
+
+				restartedAgain, cfgAgain := walletTestCheckoutService(t, client, users, "1", "0", nil)
+				engine, adminToken, _, _ = walletRealRefundAdminRoutes(t, client, users, restartedAgain, cfgAgain)
+				for _, outage := range []bool{false, true} {
+					showRecord(false)
+					lookupUnavailable.Store(outage)
+					check := runRefundAdminRoute(engine, http.MethodPost, lookupPath, "", adminToken, "")
+					if outage {
+						require.Equal(t, http.StatusInternalServerError, check.Code, check.Body.String())
+					} else {
+						require.Equal(t, http.StatusConflict, check.Code, check.Body.String())
+						require.Contains(t, check.Body.String(), "REFUND_EVIDENCE_CONFLICT")
+					}
+					manual := runRefundAdminRoute(engine, http.MethodPost, manualPath, manualBody, adminToken, "")
+					require.Equal(t, http.StatusConflict, manual.Code, manual.Body.String())
+					require.Contains(t, manual.Body.String(), "REFUND_EVIDENCE_CONFLICT")
+					duplicate := runRefundAdminRoute(engine, http.MethodPost, base, body, adminToken, "")
+					require.Equal(t, http.StatusBadRequest, duplicate.Code, duplicate.Body.String())
+					require.Contains(t, duplicate.Body.String(), "INVALID_STATUS")
+					stored, err := client.PaymentOrder.Get(ctx, created.OrderID)
+					require.NoError(t, err)
+					require.Equal(t, originalAttempt.RefundAttemptID, stored.RefundAttemptID)
+					require.Equal(t, service.OrderStatusRefundPending, stored.Status)
+					require.Zero(t, stored.SettledRefundAmount)
+					assertCheckoutWallet(t, restartedAgain, buyer.ID, 10, 0)
+				}
+				lookupUnavailable.Store(false)
+				wrongLookupAmount.Store(false)
+				showRecord(true)
+				showFailedLookup.Store(true)
+				contradiction := runRefundAdminRoute(engine, http.MethodPost, lookupPath, "", adminToken, "")
+				require.Equal(t, http.StatusConflict, contradiction.Code, contradiction.Body.String())
+				require.Contains(t, contradiction.Body.String(), "REFUND_EVIDENCE_CONFLICT")
+				showFailedLookup.Store(false)
+				done := runRefundAdminRoute(engine, http.MethodPost, lookupPath, "", adminToken, "")
+				require.Equal(t, http.StatusOK, done.Code, done.Body.String())
+				require.Contains(t, done.Body.String(), `"success":true`)
 			case "initial-final", "initial-receipt":
 				engine, adminToken, _, _ := walletRealRefundAdminRoutes(t, client, users, restarted, restartCfg)
 				opposite := fmt.Sprintf(`{"attempt_id":%q,"outcome":"failed","evidence":"the list was empty"}`, originalAttempt.RefundAttemptID)

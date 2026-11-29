@@ -222,6 +222,9 @@ func refundReconciliationNeedsMerchantRecord(ctx context.Context, client *dbent.
 	if evidence.terminal != nil || evidence.pendingID != "" {
 		return false, refundAlreadyObservedError()
 	}
+	if evidence.conflicting {
+		return false, refundEvidenceConflictError()
+	}
 	if evidence.active {
 		return false, refundLookupUnresolvedError()
 	}

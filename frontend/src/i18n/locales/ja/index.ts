@@ -97,6 +97,7 @@ export default {
       REFUND_BELOW_GATEWAY_UNIT: "決済通貨で丸めると返金額がゼロになります。返金額を増やしてください。",
       REFUND_RECONCILIATION_LOGIN_REQUIRED: "管理者としてログインして返金を照合してください。",
       REFUND_REPLAY_AVAILABLE: "安全に再送できる期間内です。元の返金を照会してください。",
+      REFUND_EVIDENCE_CONFLICT: "決済サービスの返金記録が元の試行と一致しません。加盟店で確認してから元の返金を照会してください。",
       REFUND_LOOKUP_UNRESOLVED: "決済サービスの照会が完了していません。元の返金を照会してから照合してください。",
       INVALID_MERCHANT_REFUND_RECORD: "確認済みの加盟店サポート案件番号または精算レポート番号を入力してください。",
       REFUND_OUTCOME_NOT_UNKNOWN: "決済サービスで返金が確認されました。決済照会を利用してください。",

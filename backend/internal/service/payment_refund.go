@@ -663,6 +663,11 @@ func sendGatewayRefund(ctx context.Context, p *RefundPlan, prov payment.Provider
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, refundErr := prov.Refund(ctx, request)
 	finishProviderCall()
+	var evidenceConflict *payment.RefundEvidenceConflict
+	if errors.As(refundErr, &evidenceConflict) {
+		p.gatewayOutcomeUnknown = true
+		return &payment.RefundResponse{Status: payment.ProviderStatusPending, EvidenceConflict: evidenceConflict}, nil
+	}
 	if resp != nil {
 		switch strings.TrimSpace(resp.Status) {
 		case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded, payment.ProviderStatusFailed, payment.ProviderStatusPending:
@@ -672,6 +677,10 @@ func sendGatewayRefund(ctx context.Context, p *RefundPlan, prov payment.Provider
 				}
 				return resp, nil
 			}
+			p.gatewayOutcomeUnknown = true
+			return &payment.RefundResponse{Status: payment.ProviderStatusPending, EvidenceConflict: &payment.RefundEvidenceConflict{
+				Provider: prov.ProviderKey(), RefundID: resp.RefundID, TradeNo: request.TradeNo, Status: resp.Status,
+			}}, nil
 		}
 	}
 	if errors.Is(refundErr, payment.ErrRefundRejected) {
@@ -757,7 +766,7 @@ func (s *PaymentService) finishRefund(ctx context.Context, p *RefundPlan, resp *
 	if p.durablePreparation && p.Order.PaymentTradeNo != "" {
 		lookup := refundInitialSubmissionLookup(p.refundAttemptID)
 		receipt := resp
-		if p.gatewayOutcomeUnknown {
+		if p.gatewayOutcomeUnknown && (resp == nil || resp.EvidenceConflict == nil) {
 			receipt = nil
 		}
 		if err := s.saveRefundLookupReceipt(finalCtx, p, lookup, OrderStatusRefunding, receipt); err != nil {
@@ -776,7 +785,11 @@ func (s *PaymentService) finishRefund(ctx context.Context, p *RefundPlan, resp *
 	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
 		return s.markRefundOk(finalCtx, p)
 	case payment.ProviderStatusPending:
-		return s.markRefundPending(finalCtx, p, resp)
+		result, err := s.markRefundPending(finalCtx, p, resp)
+		if err == nil && resp.EvidenceConflict != nil {
+			return nil, refundEvidenceConflictError()
+		}
+		return result, err
 	default:
 		return s.handleGwFail(finalCtx, p, fmt.Errorf("payment refund returned unknown status: %s", strings.TrimSpace(resp.Status)))
 	}
@@ -887,6 +900,9 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	}
 	if strings.TrimSpace(resp.Status) != payment.ProviderStatusPending {
 		return nil, fmt.Errorf("payment refund query returned unknown status: %s", strings.TrimSpace(resp.Status))
+	}
+	if evidence.conflicting {
+		return nil, refundEvidenceConflictError()
 	}
 	if pendingDetail.OutcomeUnknown && pendingDetail.DurablePreparation && lookupID == "" && resp.AttemptNotFound {
 		return s.replayPendingRefund(ctx, plan, prov)

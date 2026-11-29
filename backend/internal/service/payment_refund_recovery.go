@@ -216,6 +216,9 @@ func (s *PaymentService) replayPendingRefund(ctx context.Context, p *RefundPlan,
 	resp, err := sendGatewayRefund(sendCtx, p, prov, request, "")
 	finalCtx, cancelFinal := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelFinal()
+	if resp != nil && resp.EvidenceConflict != nil {
+		return nil, s.saveConflictingRefundEvidence(finalCtx, p, lookup, resp.EvidenceConflict)
+	}
 	// A request error does not establish what happened to the first request.
 	if err != nil || resp == nil || resp.RefundID == "" {
 		if err := s.saveRefundLookupReceipt(finalCtx, p, lookup, OrderStatusRefundPending, nil); err != nil {
@@ -251,6 +254,13 @@ func (s *PaymentService) claimRefundReplay(ctx context.Context, p *RefundPlan, d
 	).Exist(ctx)
 	if err != nil || claimed || !time.Now().Before(deadline) {
 		return false, err
+	}
+	evidence, err := readRefundLookupEvidence(ctx, tx.Client(), p)
+	if err != nil {
+		return false, err
+	}
+	if evidence.conflicting {
+		return false, refundEvidenceConflictError()
 	}
 	if err := createPaymentAuditLogTx(ctx, tx.Client(), p.OrderID, refundReplayAudit+p.refundAttemptID, map[string]any{
 		"attemptID": p.refundAttemptID, "gatewayAmount": formatGatewayRefundAmount(p.GatewayAmount, p.Order),

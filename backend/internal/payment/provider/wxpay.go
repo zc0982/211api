@@ -3,6 +3,7 @@ package provider
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -480,6 +481,11 @@ func (w *Wxpay) Refund(ctx context.Context, req payment.RefundRequest) (*payment
 	if err != nil {
 		return nil, fmt.Errorf("wxpay refund: %w", err)
 	}
+	if req.AttemptID != "" && res != nil {
+		if err := validateWxpayRefundEvidence(res, req.OrderID, req.TradeNo, outRefundNo, req.Amount); err != nil {
+			return nil, err
+		}
+	}
 	st := payment.ProviderStatusPending
 	if res != nil && res.Status != nil && *res.Status == refunddomestic.STATUS_SUCCESS {
 		st = payment.ProviderStatusSuccess
@@ -515,19 +521,21 @@ func (w *Wxpay) QueryRefund(ctx context.Context, req payment.RefundQueryRequest)
 		OutRefundNo: core.String(outRefundNo),
 	})
 	if err != nil {
+		var apiErr *core.APIError
+		if isRefundTransportUnavailable(err) || errors.As(err, &apiErr) && isRefundLookupRetryStatus(apiErr.StatusCode) {
+			return nil, fmt.Errorf("%w: wxpay query refund: %w", payment.ErrRefundLookupUnavailable, err)
+		}
 		return nil, fmt.Errorf("wxpay query refund: %w", err)
 	}
 	status := payment.ProviderStatusPending
 	if res != nil && res.Status != nil {
+		if req.AttemptID != "" {
+			if err := validateWxpayRefundEvidence(res, req.OrderID, req.TradeNo, outRefundNo, req.Amount); err != nil {
+				return nil, err
+			}
+		}
 		switch *res.Status {
 		case refunddomestic.STATUS_SUCCESS:
-			if req.AttemptID != "" {
-				expected, amountErr := payment.YuanToFen(req.Amount)
-				if amountErr != nil || res.Amount == nil || res.Amount.Refund == nil || *res.Amount.Refund != expected ||
-					wxSV(res.OutRefundNo) != outRefundNo || wxSV(res.OutTradeNo) != req.OrderID {
-					return nil, fmt.Errorf("wxpay refund does not match the recorded attempt")
-				}
-			}
 			status = payment.ProviderStatusSuccess
 		case refunddomestic.STATUS_CLOSED:
 			status = payment.ProviderStatusFailed
@@ -536,6 +544,27 @@ func (w *Wxpay) QueryRefund(ctx context.Context, req payment.RefundQueryRequest)
 		}
 	}
 	return &payment.RefundResponse{RefundID: outRefundNo, Status: status}, nil
+}
+
+func validateWxpayRefundEvidence(res *refunddomestic.Refund, orderID, tradeNo, refundNo, amount string) error {
+	expected, err := payment.YuanToFen(amount)
+	if err == nil && res.Amount != nil && res.Amount.Refund != nil && *res.Amount.Refund == expected &&
+		wxSV(res.Amount.Currency) == wxpayCurrency && wxSV(res.OutRefundNo) == refundNo && wxSV(res.OutTradeNo) == orderID &&
+		(tradeNo == "" || tradeNo == orderID || wxSV(res.TransactionId) == tradeNo) {
+		return nil
+	}
+	evidence := &payment.RefundEvidenceConflict{Provider: payment.TypeWxpay, RefundID: wxSV(res.RefundId),
+		RequestID: wxSV(res.OutRefundNo), TradeNo: wxSV(res.TransactionId)}
+	if res.Amount != nil {
+		evidence.Currency = wxSV(res.Amount.Currency)
+		if res.Amount.Refund != nil {
+			evidence.Amount = payment.FormatAmountForCurrency(payment.FenToYuan(*res.Amount.Refund), wxpayCurrency)
+		}
+	}
+	if res.Status != nil {
+		evidence.Status = string(*res.Status)
+	}
+	return evidence
 }
 
 func wxpayRefundID(orderID, amount string) string {

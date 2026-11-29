@@ -365,6 +365,11 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 	if result.IsFailure() {
 		return nil, fmt.Errorf("alipay TradeRefund: %w", result.Error)
 	}
+	if req.AttemptID != "" && (result.OutTradeNo != "" && result.OutTradeNo != req.OrderID ||
+		result.TradeNo != "" && req.TradeNo != "" && result.TradeNo != req.TradeNo) {
+		return nil, &payment.RefundEvidenceConflict{Provider: payment.TypeAlipay, TradeNo: result.TradeNo,
+			RequestID: outRequestNo, Status: result.FundChange, Currency: "CNY"}
+	}
 	refundStatus := payment.ProviderStatusPending
 	if result.FundChange == alipayFundChangeYes {
 		refundStatus = payment.ProviderStatusSuccess
@@ -422,6 +427,9 @@ func (a *Alipay) QueryRefund(ctx context.Context, req payment.RefundQueryRequest
 		OutRequestNo: outRequestNo,
 	})
 	if err != nil {
+		if isRefundTransportUnavailable(err) {
+			return nil, fmt.Errorf("%w: alipay query refund: %w", payment.ErrRefundLookupUnavailable, err)
+		}
 		return nil, fmt.Errorf("alipay query refund: %w", err)
 	}
 	if result == nil {
@@ -434,15 +442,17 @@ func (a *Alipay) QueryRefund(ctx context.Context, req payment.RefundQueryRequest
 	}
 
 	status := payment.ProviderStatusPending
+	if req.AttemptID != "" && (result.RefundStatus != "" || result.OutRequestNo != "" || result.RefundAmount != "") {
+		amount, amountErr := payment.YuanToFen(result.RefundAmount)
+		expected, expectedErr := payment.YuanToFen(req.Amount)
+		if amountErr != nil || expectedErr != nil || amount != expected || strings.TrimSpace(result.OutRequestNo) != outRequestNo ||
+			(result.OutTradeNo != "" && result.OutTradeNo != orderID) || (result.TradeNo != "" && result.TradeNo != req.TradeNo) {
+			return nil, &payment.RefundEvidenceConflict{Provider: payment.TypeAlipay, TradeNo: result.TradeNo,
+				RequestID: result.OutRequestNo, Amount: result.RefundAmount, Currency: "CNY", Status: result.RefundStatus}
+		}
+	}
 	switch {
 	case strings.TrimSpace(result.RefundStatus) == alipayRefundStatusSucc:
-		if req.AttemptID != "" {
-			amount, amountErr := payment.YuanToFen(result.RefundAmount)
-			expected, expectedErr := payment.YuanToFen(req.Amount)
-			if amountErr != nil || expectedErr != nil || amount != expected || strings.TrimSpace(result.OutRequestNo) != outRequestNo {
-				return nil, fmt.Errorf("alipay refund does not match the recorded attempt")
-			}
-		}
 		status = payment.ProviderStatusSuccess
 	case req.AttemptID == "" && strings.TrimSpace(result.OutRequestNo) == "" && strings.TrimSpace(result.RefundAmount) == "" &&
 		alipayRefundAbsenceIsFinal(req.RequestedAt, time.Now()):
