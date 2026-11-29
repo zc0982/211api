@@ -40,6 +40,11 @@
         </label>
       </fieldset>
 
+      <label v-if="details.needs_merchant_verification" class="block space-y-1 text-sm">
+        <span class="font-medium">{{ t('payment.wallet.reconcileMerchantRecord') }}</span>
+        <span class="block text-gray-500 dark:text-gray-400">{{ t('payment.wallet.reconcileMerchantRecordHint') }}</span>
+        <input v-model="merchantRecord" class="input w-full" minlength="3" maxlength="180" required :disabled="submitting" />
+      </label>
       <label class="block space-y-1 text-sm">
         <span class="font-medium">{{ t('payment.wallet.reconcileEvidence') }}</span>
         <span class="block text-gray-500 dark:text-gray-400">{{ t('payment.wallet.reconcileEvidenceHint') }}</span>
@@ -67,11 +72,17 @@ const emit = defineEmits<{
 const { t, locale } = useI18n()
 const outcome = ref<RefundReconciliationRequest['outcome'] | ''>('')
 const evidence = ref('')
-const canSubmit = computed(() => !!outcome.value && !!evidence.value.trim() && !props.submitting)
+const merchantRecord = ref('')
+const canSubmit = computed(() => !!outcome.value && !!evidence.value.trim() && !props.submitting &&
+  (!props.details.needs_merchant_verification || Array.from(merchantRecord.value.trim()).length >= 3))
 
 function submit() {
   if (!canSubmit.value || !outcome.value) return
-  emit('submit', { attempt_id: props.details.attempt_id, outcome: outcome.value, evidence: evidence.value.trim() })
+  const request: RefundReconciliationRequest = {
+    attempt_id: props.details.attempt_id, outcome: outcome.value, evidence: evidence.value.trim(),
+  }
+  if (props.details.needs_merchant_verification) request.merchant_verification_record = merchantRecord.value.trim()
+  emit('submit', request)
 }
 
 function close() {

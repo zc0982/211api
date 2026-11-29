@@ -17,37 +17,41 @@ import (
 )
 
 type ManualRefundDetails struct {
-	OrderID           int64     `json:"order_id"`
-	OrderNo           string    `json:"order_no"`
-	TradeNo           string    `json:"trade_no"`
-	AttemptID         string    `json:"attempt_id"`
-	GatewayAmount     string    `json:"gateway_amount"`
-	Currency          string    `json:"currency"`
-	Provider          string    `json:"provider"`
-	SubmittedAt       time.Time `json:"submitted_at"`
-	MerchantReference string    `json:"merchant_reference,omitempty"`
+	OrderID                   int64     `json:"order_id"`
+	OrderNo                   string    `json:"order_no"`
+	TradeNo                   string    `json:"trade_no"`
+	AttemptID                 string    `json:"attempt_id"`
+	GatewayAmount             string    `json:"gateway_amount"`
+	Currency                  string    `json:"currency"`
+	Provider                  string    `json:"provider"`
+	SubmittedAt               time.Time `json:"submitted_at"`
+	MerchantReference         string    `json:"merchant_reference,omitempty"`
+	NeedsMerchantVerification bool      `json:"needs_merchant_verification,omitempty"`
 }
 
 type ManualRefundRequest struct {
-	AttemptID string `json:"attempt_id" binding:"required"`
-	Outcome   string `json:"outcome" binding:"required,oneof=success failed"`
-	Evidence  string `json:"evidence" binding:"required"`
+	AttemptID                  string `json:"attempt_id" binding:"required"`
+	Outcome                    string `json:"outcome" binding:"required,oneof=success failed"`
+	Evidence                   string `json:"evidence" binding:"required"`
+	MerchantVerificationRecord string `json:"merchant_verification_record"`
 }
 
 type manualRefundVerification struct {
-	actorID           int64
-	outcome           string
-	evidence          string
-	merchantReference string
+	actorID                    int64
+	outcome                    string
+	evidence                   string
+	merchantReference          string
+	merchantVerificationRecord string
 }
 
 func (s *PaymentService) GetManualRefundDetails(ctx context.Context, orderID int64) (*ManualRefundDetails, error) {
-	_, details, err := s.loadManualRefundPlan(ctx, orderID, "", false)
+	_, details, err := s.loadManualRefundPlan(ctx, orderID, "", "", false)
 	return details, err
 }
 
 func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actorID int64, req ManualRefundRequest) error {
 	evidence := strings.TrimSpace(req.Evidence)
+	merchantRecord := strings.TrimSpace(req.MerchantVerificationRecord)
 	if actorID <= 0 {
 		return infraerrors.Forbidden("ADMIN_REQUIRED", "administrator identity is required")
 	}
@@ -60,11 +64,15 @@ func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actor
 	if req.Outcome != "success" && req.Outcome != "failed" {
 		return infraerrors.BadRequest("INVALID_REFUND_OUTCOME", "confirmed success or failure is required")
 	}
-	p, details, err := s.loadManualRefundPlan(ctx, orderID, req.AttemptID, true)
+	if count := utf8.RuneCountInString(merchantRecord); merchantRecord != "" && (count < 3 || count > 180) {
+		return infraerrors.BadRequest("INVALID_MERCHANT_REFUND_RECORD", "provide the independent merchant record reference")
+	}
+	p, details, err := s.loadManualRefundPlan(ctx, orderID, req.AttemptID, merchantRecord, true)
 	if err != nil {
 		return err
 	}
-	p.manualVerification = &manualRefundVerification{actorID: actorID, outcome: req.Outcome, evidence: evidence, merchantReference: details.MerchantReference}
+	p.manualVerification = &manualRefundVerification{actorID: actorID, outcome: req.Outcome, evidence: evidence,
+		merchantReference: details.MerchantReference, merchantVerificationRecord: merchantRecord}
 	if req.Outcome == "success" {
 		_, err := s.finalizePendingRefundSuccess(ctx, p)
 		return err
@@ -73,7 +81,7 @@ func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actor
 	return err
 }
 
-func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64, attemptID string, settle bool) (*RefundPlan, *ManualRefundDetails, error) {
+func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64, attemptID, merchantRecord string, settle bool) (*RefundPlan, *ManualRefundDetails, error) {
 	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
 	if dbent.IsNotFound(err) {
 		return nil, nil, infraerrors.NotFound("NOT_FOUND", "order not found")
@@ -137,8 +145,12 @@ func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64
 	if detail.RefundID != "" {
 		return nil, nil, refundAlreadyObservedError()
 	}
-	if err := verifyRefundNotObserved(ctx, s.entClient, p); err != nil {
+	needsVerification, err := refundReconciliationNeedsMerchantRecord(ctx, s.entClient, p)
+	if err != nil {
 		return nil, nil, err
+	}
+	if settle && needsVerification && merchantRecord == "" {
+		return nil, nil, refundLookupUnresolvedError()
 	}
 	// A credential rotation cannot open manual settlement while a process may
 	// still hold the credentials that were used to claim an automatic replay.
@@ -153,22 +165,29 @@ func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64
 		p.Order = o
 	}
 	detail.applyTo(p)
-	if lookup, ok := prov.(payment.RefundQueryProvider); settle && ok {
-		result, err := s.queryRefundAttempt(ctx, p, lookup, "", detail.requestedAt)
-		if err != nil {
-			return nil, nil, err
-		}
-		if !result.AttemptNotFound || result.RefundID != "" || result.Status != payment.ProviderStatusPending {
-			return nil, nil, refundAlreadyObservedError()
-		}
-	}
 	details := &ManualRefundDetails{
 		OrderID: orderID, OrderNo: p.Order.OutTradeNo, TradeNo: p.Order.PaymentTradeNo,
 		AttemptID: p.refundAttemptID, GatewayAmount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
 		Currency: PaymentOrderCurrency(p.Order), Provider: prov.ProviderKey(), SubmittedAt: sent.requestedAt,
+		NeedsMerchantVerification: needsVerification,
 	}
 	if ref, ok := prov.(payment.RefundMerchantReference); ok {
 		details.MerchantReference = ref.MerchantRefundReference(paymentRefundRequest(p))
+	}
+	if merchantRecord != "" && (merchantRecord == details.AttemptID || merchantRecord == details.TradeNo ||
+		merchantRecord == details.OrderNo || merchantRecord == details.MerchantReference) {
+		return nil, nil, infraerrors.BadRequest("INVALID_MERCHANT_REFUND_RECORD", "provide a merchant support case or settlement report reference")
+	}
+	if lookup, ok := prov.(payment.RefundQueryProvider); settle && ok {
+		result, err := s.queryRefundAttempt(ctx, p, lookup, "", detail.requestedAt)
+		if err != nil {
+			var gatewayErr *refundGatewayLookupError
+			if !needsVerification || merchantRecord == "" || !errors.As(err, &gatewayErr) {
+				return nil, nil, err
+			}
+		} else if !result.AttemptNotFound || result.RefundID != "" || result.Status != payment.ProviderStatusPending {
+			return nil, nil, refundAlreadyObservedError()
+		}
 	}
 	return p, details, nil
 }
@@ -177,29 +196,36 @@ func refundAlreadyObservedError() error {
 	return infraerrors.Conflict("REFUND_OUTCOME_NOT_UNKNOWN", "the gateway reported a refund for this attempt; use the gateway query")
 }
 
-func verifyRefundNotObserved(ctx context.Context, client *dbent.Client, p *RefundPlan) error {
+func refundLookupUnresolvedError() error {
+	return infraerrors.Conflict("REFUND_LOOKUP_UNRESOLVED", "complete the gateway lookup or verify the original refund against a merchant record")
+}
+
+func refundReconciliationNeedsMerchantRecord(ctx context.Context, client *dbent.Client, p *RefundPlan) (bool, error) {
 	terminal, err := refundTerminalAuditLookup(ctx, client, p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if terminal != nil {
-		return refundAlreadyObservedError()
+		return false, refundAlreadyObservedError()
 	}
 	observed, err := refundObservedID(ctx, client, p)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if observed != "" {
-		return refundAlreadyObservedError()
+		return false, refundAlreadyObservedError()
 	}
-	incomplete, err := hasIncompleteRefundLookup(ctx, client, p)
+	evidence, err := readRefundLookupEvidence(ctx, client, p)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if incomplete {
-		return infraerrors.Conflict("REFUND_LOOKUP_UNRESOLVED", "complete the gateway lookup before reconciling this refund")
+	if evidence.terminal != nil || evidence.pendingID != "" {
+		return false, refundAlreadyObservedError()
 	}
-	return nil
+	if evidence.active {
+		return false, refundLookupUnresolvedError()
+	}
+	return evidence.interrupted, nil
 }
 
 func writeManualRefundAudit(ctx context.Context, client *dbent.Client, p *RefundPlan) error {
@@ -207,14 +233,19 @@ func writeManualRefundAudit(ctx context.Context, client *dbent.Client, p *Refund
 		return nil
 	}
 	// The terminal transaction holds the order lock, also used to record gateway observations.
-	if err := verifyRefundNotObserved(ctx, client, p); err != nil {
+	needsVerification, err := refundReconciliationNeedsMerchantRecord(ctx, client, p)
+	if err != nil {
 		return err
 	}
 	v := p.manualVerification
+	if needsVerification && v.merchantVerificationRecord == "" {
+		return refundLookupUnresolvedError()
+	}
 	value, err := json.Marshal(map[string]any{
 		"attemptID": p.refundAttemptID, "outcome": v.outcome, "evidence": v.evidence, "authMethod": AuditAuthMethodJWT,
 		"gatewayAmount": formatGatewayRefundAmount(p.GatewayAmount, p.Order), "currency": PaymentOrderCurrency(p.Order),
 		"orderNo": p.Order.OutTradeNo, "tradeNo": p.Order.PaymentTradeNo, "merchantReference": v.merchantReference,
+		"merchantVerificationRecord": v.merchantVerificationRecord,
 	})
 	if err != nil {
 		return err

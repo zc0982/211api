@@ -716,6 +716,12 @@ func (s *PaymentService) recordRefundSubmission(ctx context.Context, p *RefundPl
 	if err != nil {
 		return time.Time{}, err
 	}
+	if p.durablePreparation {
+		if err := createPaymentAuditLogTx(ctx, tx.Client(), p.OrderID,
+			refundLookupStartAudit+refundInitialSubmissionLookup(p.refundAttemptID), nil); err != nil {
+			return time.Time{}, err
+		}
+	}
 	return sentLog.CreatedAt, tx.Commit()
 }
 
@@ -748,6 +754,16 @@ func validateRefundProviderResponse(resp *payment.RefundResponse) error {
 func (s *PaymentService) finishRefund(ctx context.Context, p *RefundPlan, resp *payment.RefundResponse) (*RefundResult, error) {
 	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if p.durablePreparation && p.Order.PaymentTradeNo != "" {
+		lookup := refundInitialSubmissionLookup(p.refundAttemptID)
+		receipt := resp
+		if p.gatewayOutcomeUnknown {
+			receipt = nil
+		}
+		if err := s.saveRefundLookupReceipt(finalCtx, p, lookup, OrderStatusRefunding, receipt); err != nil {
+			return nil, err
+		}
+	}
 	if resp != nil {
 		if err := s.recordRefundTerminal(finalCtx, p, resp, OrderStatusRefunding); err != nil {
 			return nil, err
@@ -818,6 +834,7 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 			return early, nil
 		}
 	}
+	var evidence refundLookupEvidence
 	if pendingDetail.DurablePreparation {
 		terminal, err := refundTerminalAuditLookup(ctx, s.entClient, plan)
 		if err != nil {
@@ -825,6 +842,17 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		}
 		if terminal != nil {
 			return s.settleKnownRefund(ctx, plan, terminal.Status)
+		}
+		evidence, err = readRefundLookupEvidence(ctx, s.entClient, plan)
+		if err != nil {
+			return nil, err
+		}
+		if evidence.terminal != nil {
+			observed := &payment.RefundResponse{Status: evidence.terminal.Status, RefundID: evidence.terminal.RefundID}
+			if err := s.recordRefundTerminal(ctx, plan, observed, OrderStatusRefundPending); err != nil {
+				return nil, err
+			}
+			return s.settleKnownRefund(ctx, plan, observed.Status)
 		}
 	}
 
@@ -841,6 +869,9 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	}
 
 	lookupID := pendingDetail.RefundID
+	if lookupID == "" {
+		lookupID = evidence.pendingID
+	}
 	if pendingDetail.OutcomeUnknown && lookupID == "" {
 		lookupID, err = refundObservedID(ctx, s.entClient, plan)
 		if err != nil {

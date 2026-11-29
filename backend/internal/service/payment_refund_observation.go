@@ -16,10 +16,13 @@ import (
 )
 
 const (
-	refundTerminalAudit    = "REFUND_FINAL:"
-	refundLookupStartAudit = "RFCHK:"
-	refundLookupDoneAudit  = "RFDON:"
+	refundTerminalAudit     = "REFUND_FINAL:"
+	refundLookupStartAudit  = "RFCHK:"
+	refundLookupResultAudit = "RFRES:"
+	refundLookupDoneAudit   = "RFDON:"
 )
+
+func refundInitialSubmissionLookup(attemptID string) string { return attemptID + ":send" }
 
 type refundTerminalObservation struct {
 	RefundID      string `json:"refundID"`
@@ -147,24 +150,118 @@ func (s *PaymentService) finishRefundLookup(ctx context.Context, p *RefundPlan, 
 	return createPaymentAuditLogTx(ctx, s.entClient, p.OrderID, refundLookupDoneAudit+lookup, nil)
 }
 
-func hasIncompleteRefundLookup(ctx context.Context, client *dbent.Client, p *RefundPlan) (bool, error) {
+type refundLookupEvidence struct {
+	terminal    *refundTerminalObservation
+	pendingID   string
+	active      bool
+	interrupted bool
+}
+
+// A gateway read error carries no usable observation. Keep persistence failures
+// distinctive so an operator cannot bypass the reservation by supplying a record.
+type refundGatewayLookupError struct{ error }
+
+func readRefundLookupEvidence(ctx context.Context, client *dbent.Client, p *RefundPlan) (refundLookupEvidence, error) {
+	var evidence refundLookupEvidence
 	prefix := p.refundAttemptID + ":"
-	actions, err := client.PaymentAuditLog.Query().Where(
+	entries, err := client.PaymentAuditLog.Query().Where(
 		paymentauditlog.OrderIDEQ(strconv.FormatInt(p.OrderID, 10)),
-		paymentauditlog.Or(paymentauditlog.ActionHasPrefix(refundLookupStartAudit+prefix), paymentauditlog.ActionHasPrefix(refundLookupDoneAudit+prefix)),
-	).Select(paymentauditlog.FieldAction).Strings(ctx)
+		paymentauditlog.Or(paymentauditlog.ActionHasPrefix(refundLookupStartAudit+prefix),
+			paymentauditlog.ActionHasPrefix(refundLookupResultAudit+prefix), paymentauditlog.ActionHasPrefix(refundLookupDoneAudit+prefix)),
+	).All(ctx)
 	if err != nil {
-		return false, err
+		return evidence, err
 	}
-	open := 0
-	for _, action := range actions {
-		if strings.HasPrefix(action, refundLookupStartAudit) {
-			open++
-		} else {
-			open--
+	completed := make(map[string]bool)
+	for _, entry := range entries {
+		if id, ok := strings.CutPrefix(entry.Action, refundLookupDoneAudit); ok {
+			completed[id] = true
+		}
+		id, ok := strings.CutPrefix(entry.Action, refundLookupResultAudit)
+		if !ok {
+			continue
+		}
+		completed[id] = true
+		var receipt refundTerminalObservation
+		if err := json.Unmarshal([]byte(entry.Detail), &receipt); err != nil {
+			return evidence, err
+		}
+		if receipt.GatewayAmount != formatGatewayRefundAmount(p.GatewayAmount, p.Order) ||
+			receipt.Currency != PaymentOrderCurrency(p.Order) || receipt.TradeNo != p.Order.PaymentTradeNo {
+			return evidence, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "recorded gateway result belongs to a different refund")
+		}
+		switch receipt.Status {
+		case payment.ProviderStatusSuccess, payment.ProviderStatusFailed:
+			if evidence.terminal != nil && *evidence.terminal != receipt {
+				return evidence, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "gateway returned conflicting refund outcomes")
+			}
+			evidence.terminal = &receipt
+		case payment.ProviderStatusPending:
+			if receipt.RefundID != "" && evidence.pendingID != "" && receipt.RefundID != evidence.pendingID {
+				return evidence, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "gateway returned conflicting refund identifiers")
+			}
+			if receipt.RefundID != "" {
+				evidence.pendingID = receipt.RefundID
+			}
 		}
 	}
-	return open != 0, nil
+	for _, entry := range entries {
+		if id, ok := strings.CutPrefix(entry.Action, refundLookupStartAudit); ok && !completed[id] {
+			if time.Since(entry.CreatedAt) < refundSubmissionRecoveryWait {
+				evidence.active = true
+			} else {
+				evidence.interrupted = true
+			}
+		}
+	}
+	return evidence, nil
+}
+
+// Store the exact reply before writing ancillary audit entries or ledger rows.
+// A missing reply remains ambiguous, while a missing completion audit is recoverable.
+func (s *PaymentService) saveRefundLookupReceipt(ctx context.Context, p *RefundPlan, lookup, orderStatus string, resp *payment.RefundResponse) error {
+	if lookup == "" {
+		return nil
+	}
+	receipt := refundTerminalObservation{
+		Status: "unknown", TradeNo: p.Order.PaymentTradeNo, Currency: PaymentOrderCurrency(p.Order),
+		GatewayAmount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
+	}
+	if resp != nil {
+		receipt.Status, receipt.RefundID = strings.TrimSpace(resp.Status), resp.RefundID
+		if terminal := refundTerminalStatus(resp); terminal != "" {
+			receipt.Status = terminal
+		} else if resp.AttemptNotFound {
+			receipt.Status, receipt.RefundID = "absent", ""
+		}
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockRefundObservation(ctx, tx.Client(), p, orderStatus); err != nil {
+		return err
+	}
+	if receipt.Status == payment.ProviderStatusSuccess || receipt.Status == payment.ProviderStatusFailed {
+		evidence, err := readRefundLookupEvidence(ctx, tx.Client(), p)
+		if err != nil {
+			return err
+		}
+		if evidence.terminal != nil && *evidence.terminal != receipt ||
+			evidence.pendingID != "" && evidence.pendingID != receipt.RefundID {
+			return infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "gateway returned a conflicting refund outcome")
+		}
+	}
+	data, err := json.Marshal(receipt)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(p.OrderID, 10)).SetOperator("admin").
+		SetAction(refundLookupResultAudit + lookup).SetDetail(string(data)).Save(ctx); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, prov payment.RefundQueryProvider, lookupID string, requestedAt time.Time) (*payment.RefundResponse, error) {
@@ -176,8 +273,10 @@ func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, 
 			return nil, err
 		}
 	}
-	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
-	resp, err := prov.QueryRefund(ctx, payment.RefundQueryRequest{
+	lookupCtx, cancelLookup := context.WithTimeout(ctx, refundSubmissionTimeout)
+	defer cancelLookup()
+	finishProviderCall := servertiming.ObserveDependency(lookupCtx, "payment")
+	resp, err := prov.QueryRefund(lookupCtx, payment.RefundQueryRequest{
 		TradeNo: p.Order.PaymentTradeNo, OrderID: p.Order.OutTradeNo,
 		RefundID: lookupID, Amount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
 		AttemptID: p.refundAttemptID, RequestedAt: requestedAt,
@@ -186,10 +285,13 @@ func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, 
 	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if err != nil {
+		if evidenceErr := s.saveRefundLookupReceipt(finalCtx, p, lookup, OrderStatusRefundPending, nil); evidenceErr != nil {
+			return nil, evidenceErr
+		}
 		if finishErr := s.finishRefundLookup(finalCtx, p, lookup); finishErr != nil {
 			return nil, finishErr
 		}
-		return nil, fmt.Errorf("query refund: %w", err)
+		return nil, &refundGatewayLookupError{fmt.Errorf("query refund: %w", err)}
 	}
 	if resp == nil {
 		return nil, fmt.Errorf("payment refund query response missing")
@@ -204,6 +306,9 @@ func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, 
 }
 
 func (s *PaymentService) saveRefundLookupResult(ctx context.Context, p *RefundPlan, lookup string, resp *payment.RefundResponse) error {
+	if err := s.saveRefundLookupReceipt(ctx, p, lookup, OrderStatusRefundPending, resp); err != nil {
+		return err
+	}
 	if err := s.recordRefundTerminal(ctx, p, resp, OrderStatusRefundPending); err != nil {
 		return err
 	}

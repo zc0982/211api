@@ -218,6 +218,9 @@ func (s *PaymentService) replayPendingRefund(ctx context.Context, p *RefundPlan,
 	defer cancelFinal()
 	// A request error does not establish what happened to the first request.
 	if err != nil || resp == nil || resp.RefundID == "" {
+		if err := s.saveRefundLookupReceipt(finalCtx, p, lookup, OrderStatusRefundPending, nil); err != nil {
+			return nil, err
+		}
 		return pending, s.finishRefundLookup(finalCtx, p, lookup)
 	}
 	if err := s.saveRefundLookupResult(finalCtx, p, lookup, resp); err != nil {
