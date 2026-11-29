@@ -891,7 +891,7 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 			return nil, err
 		}
 	}
-	resp, err := s.queryRefundAttempt(ctx, plan, queryProvider, lookupID, pendingDetail.requestedAt)
+	resp, err := s.queryRefundAttempt(ctx, plan, queryProvider, lookupID, pendingDetail.requestedAt, false)
 	if err != nil {
 		return nil, err
 	}

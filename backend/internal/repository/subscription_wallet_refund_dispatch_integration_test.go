@@ -50,6 +50,8 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 		{"Airwallex first SETTLED reply receipt failed", payment.TypeAirwallex, true, 3 * time.Minute, true, "initial-receipt"},
 		{"Airwallex conflicting receipt blocks manual settlement", payment.TypeAirwallex, true, 0, true, "lookup-conflict"},
 		{"Stripe conflicting receipt blocks manual settlement and replay", payment.TypeStripe, true, 0, true, "lookup-conflict"},
+		{"Airwallex conflicting receipt write failed", payment.TypeAirwallex, true, 0, true, "conflict-receipt"},
+		{"Stripe conflicting receipt write failed", payment.TypeStripe, true, 0, true, "conflict-receipt"},
 		{"Airwallex accepted but hidden from its refund list", payment.TypeAirwallex, true, 0, true, ""},
 		{"Airwallex confirmation followed by ledger rollback and concurrent manual decision", payment.TypeAirwallex, true, 0, true, "REFUND_SUCCESS:"},
 		{"Airwallex query terminal receipt write failed", payment.TypeAirwallex, true, 0, true, "RFRES:"},
@@ -66,6 +68,7 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 
 			var stopBeforeHTTP, loseACK, showAirwallexRefund, showStripeRefund, pauseLookup, lookupUnavailable, wrongLookupAmount atomic.Bool
 			var showFailedLookup atomic.Bool
+			var verifiedFailureRequest atomic.Pointer[string]
 			var listReads atomic.Int32
 			lookupStarted := make(chan struct{})
 			releaseLookup := make(chan struct{})
@@ -114,7 +117,8 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 					requests = append(requests, body.RequestID)
 					outboundPayouts[body.RequestID] = "accepted"
 					_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture","status":"SETTLED","request_id":%q,"payment_intent_id":"pi_refund_fixture","amount":%s,"currency":"USD"}`, body.RequestID, body.Amount)
-				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds":
+				case r.Method == http.MethodGet && (r.URL.Path == "/api/v1/pa/refunds" || r.URL.Path == "/api/v1/pa/refunds/rfd_fixture"):
+					directLookup := r.URL.Path != "/api/v1/pa/refunds"
 					if lookupUnavailable.Load() {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
@@ -124,8 +128,17 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 						close(lookupStarted)
 						<-releaseLookup
 					}
-					if showAirwallexRefund.Load() {
+					if failedRequestID := verifiedFailureRequest.Load(); directLookup && failedRequestID != nil {
+						_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture","request_id":%q,"amount":1,"currency":"USD","payment_intent_id":"pi_refund_fixture","status":"FAILED"}`, *failedRequestID)
+						return
+					}
+					if showAirwallexRefund.Load() || directLookup {
 						mu.Lock()
+						if len(requests) == 0 {
+							mu.Unlock()
+							w.WriteHeader(http.StatusNotFound)
+							return
+						}
 						key := requests[0]
 						mu.Unlock()
 						amount := "1.00"
@@ -136,16 +149,23 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 						if showFailedLookup.Load() {
 							status = "FAILED"
 						}
-						_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_fixture","request_id":%q,"amount":%s,"currency":"USD","payment_intent_id":"pi_refund_fixture","status":%q}],"has_more":false}`, key, amount, status)
+						receipt := fmt.Sprintf(`{"id":"rfd_fixture","request_id":%q,"amount":%s,"currency":"USD","payment_intent_id":"pi_refund_fixture","status":%q}`, key, amount, status)
+						if directLookup {
+							_, _ = fmt.Fprint(w, receipt)
+						} else {
+							_, _ = fmt.Fprintf(w, `{"items":[%s],"has_more":false}`, receipt)
+						}
 					} else {
 						_, _ = fmt.Fprint(w, `{"items":[],"has_more":false}`)
 					}
-				case r.Method == http.MethodGet && r.URL.Path == "/v1/refunds":
+				case r.Method == http.MethodGet && (r.URL.Path == "/v1/refunds" || r.URL.Path == "/v1/refunds/re_fixture"):
 					if lookupUnavailable.Load() {
 						w.WriteHeader(http.StatusServiceUnavailable)
+						_, _ = fmt.Fprint(w, `{"error":{"type":"api_error","message":"isolated Stripe outage"}}`)
 						return
 					}
-					if showStripeRefund.Load() {
+					directLookup := r.URL.Path != "/v1/refunds"
+					if showStripeRefund.Load() || directLookup {
 						mu.Lock()
 						receipt := outboundPayouts[requests[0]]
 						mu.Unlock()
@@ -155,10 +175,17 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 						if showFailedLookup.Load() {
 							receipt = strings.Replace(receipt, `"status":"succeeded"`, `"status":"failed"`, 1)
 						}
-						_, _ = fmt.Fprintf(w, `{"object":"list","data":[%s],"has_more":false,"url":"/v1/refunds"}`, receipt)
+						if directLookup {
+							_, _ = fmt.Fprint(w, receipt)
+						} else {
+							_, _ = fmt.Fprintf(w, `{"object":"list","data":[%s],"has_more":false,"url":"/v1/refunds"}`, receipt)
+						}
 					} else {
 						_, _ = fmt.Fprint(w, `{"object":"list","data":[],"has_more":false,"url":"/v1/refunds"}`)
 					}
+				case r.Method == http.MethodGet && (strings.HasPrefix(r.URL.Path, "/api/v1/pa/refunds/") || strings.HasPrefix(r.URL.Path, "/v1/refunds/")):
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = fmt.Fprint(w, `{"error":{"type":"invalid_request_error","message":"missing refund"}}`)
 				default:
 					t.Errorf("unexpected path %s %s", r.Method, r.URL.Path)
 					w.WriteHeader(400)
@@ -231,6 +258,8 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 							fail = strings.HasPrefix(action, "REFUND_FINAL:")
 						case "initial-receipt", "replay-receipt":
 							fail = strings.HasPrefix(action, "RFRES:") && strings.Contains(detail, `"status":"success"`)
+						case "conflict-receipt":
+							fail = strings.HasPrefix(action, "RFRES:") && strings.Contains(detail, `"status":"conflict"`)
 						default:
 							fail = strings.HasPrefix(action, tc.writeFailure)
 						}
@@ -298,6 +327,88 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 				return walletAdminRefundRequest(restarted, restartCfg, service.RoleAdmin, http.MethodPost, base+"/query", "")
 			}
 			switch tc.writeFailure {
+			case "conflict-receipt":
+				engine, adminToken, _, _ := walletRealRefundAdminRoutes(t, client, users, restarted, restartCfg)
+				showAirwallexRefund.Store(true)
+				showStripeRefund.Store(true)
+				wrongLookupAmount.Store(true)
+				failAudit.Store(true)
+				failed := runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+				require.Equal(t, http.StatusInternalServerError, failed.Code, failed.Body.String())
+				failAudit.Store(false)
+				auditCount, err := client.PaymentAuditLog.Query().Where(
+					paymentauditlog.OrderIDEQ(strconv.FormatInt(created.OrderID, 10)), paymentauditlog.ActionHasPrefix("RFRES:"+originalAttempt.RefundAttemptID),
+					paymentauditlog.DetailContains(`"status":"conflict"`),
+				).Count(ctx)
+				require.NoError(t, err)
+				require.Zero(t, auditCount)
+				age, err := integrationDB.ExecContext(ctx,
+					"UPDATE payment_audit_logs SET created_at = $1 WHERE order_id = $2 AND (action = $3 OR action LIKE $4)",
+					time.Now().Add(-24*time.Hour), strconv.FormatInt(created.OrderID, 10), "REFUND_SENT:"+originalAttempt.RefundAttemptID, "RFCHK:"+originalAttempt.RefundAttemptID+":%")
+				require.NoError(t, err)
+				rows, err := age.RowsAffected()
+				require.NoError(t, err)
+				require.EqualValues(t, 3, rows)
+
+				restartedAgain, cfgAgain := walletTestCheckoutService(t, client, users, "1", "0", nil)
+				engine, adminToken, _, _ = walletRealRefundAdminRoutes(t, client, users, restartedAgain, cfgAgain)
+				showAirwallexRefund.Store(false)
+				showStripeRefund.Store(false)
+				plainEvidence := fmt.Sprintf(`{"attempt_id":%q,"outcome":"failed","evidence":"gateway has no statement","merchant_verification_record":"MERCHANT-CASE-491"}`, originalAttempt.RefundAttemptID)
+				wrongID := fmt.Sprintf(`{"attempt_id":%q,"outcome":"failed","evidence":"unverified identifier","gateway_refund_id":"rf_not_found"}`, originalAttempt.RefundAttemptID)
+				for _, outage := range []bool{false, true} {
+					lookupUnavailable.Store(outage)
+					lookup := runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+					if outage {
+						require.Equal(t, http.StatusInternalServerError, lookup.Code, lookup.Body.String())
+					} else {
+						require.Equal(t, http.StatusOK, lookup.Code, lookup.Body.String())
+						require.Contains(t, lookup.Body.String(), "pending confirmation")
+					}
+					rejected := runRefundAdminRoute(engine, http.MethodPost, base+"/reconciliation", plainEvidence, adminToken, "")
+					require.Equal(t, http.StatusConflict, rejected.Code, rejected.Body.String())
+					require.Contains(t, rejected.Body.String(), "REFUND_GATEWAY_PROOF_REQUIRED")
+					if !outage {
+						fake := runRefundAdminRoute(engine, http.MethodPost, base+"/reconciliation", wrongID, adminToken, "")
+						require.GreaterOrEqual(t, fake.Code, 400, fake.Body.String())
+					}
+					duplicate := runRefundAdminRoute(engine, http.MethodPost, base, body, adminToken, "")
+					require.Equal(t, http.StatusBadRequest, duplicate.Code, duplicate.Body.String())
+					require.Contains(t, duplicate.Body.String(), "INVALID_STATUS")
+					stored, err := client.PaymentOrder.Get(ctx, created.OrderID)
+					require.NoError(t, err)
+					require.Equal(t, service.OrderStatusRefundPending, stored.Status)
+					require.Equal(t, originalAttempt.RefundAttemptID, stored.RefundAttemptID)
+					require.Zero(t, stored.SettledRefundAmount)
+					assertCheckoutWallet(t, restartedAgain, buyer.ID, 10, 0)
+				}
+				lookupUnavailable.Store(false)
+				wrongLookupAmount.Store(false)
+				showAirwallexRefund.Store(true)
+				showStripeRefund.Store(true)
+				gatewayID := "rfd_fixture"
+				if tc.provider == payment.TypeStripe {
+					gatewayID = "re_fixture"
+				}
+				opposite := fmt.Sprintf(`{"attempt_id":%q,"outcome":"failed","evidence":"operator believes it failed","gateway_refund_id":%q}`, originalAttempt.RefundAttemptID, gatewayID)
+				verified := runRefundAdminRoute(engine, http.MethodPost, base+"/reconciliation", opposite, adminToken, "")
+				require.Equal(t, http.StatusConflict, verified.Code, verified.Body.String())
+				require.Contains(t, verified.Body.String(), "REFUND_OUTCOME_MISMATCH")
+				assertCheckoutWallet(t, restartedAgain, buyer.ID, 10, 0)
+				responses := make(chan *httptest.ResponseRecorder, 2)
+				for range 2 {
+					go func() {
+						responses <- runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+					}()
+				}
+				successes := 0
+				for range 2 {
+					res := <-responses
+					if res.Code == http.StatusOK && strings.Contains(res.Body.String(), `"success":true`) {
+						successes++
+					}
+				}
+				require.Equal(t, 1, successes)
 			case "lookup-conflict":
 				engine, adminToken, _, _ := walletRealRefundAdminRoutes(t, client, users, restarted, restartCfg)
 				showRecord := func(show bool) {
@@ -311,7 +422,7 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 				discover := lookupPath
 				discoverBody := ""
 				if tc.provider == payment.TypeAirwallex {
-					discover, discoverBody = manualPath, manualBody
+					discover, discoverBody = manualPath, strings.TrimSuffix(manualBody, "}")+`,"gateway_refund_id":"rfd_fixture"}`
 				}
 				conflict := runRefundAdminRoute(engine, http.MethodPost, discover, discoverBody, adminToken, "")
 				require.Equal(t, http.StatusConflict, conflict.Code, conflict.Body.String())
@@ -371,7 +482,7 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 					if tc.writeFailure == "initial-final" {
 						require.Contains(t, rejected.Body.String(), "REFUND_OUTCOME_NOT_UNKNOWN")
 					} else {
-						require.Contains(t, rejected.Body.String(), "REFUND_LOOKUP_UNRESOLVED")
+						require.Contains(t, rejected.Body.String(), "REFUND_GATEWAY_PROOF_REQUIRED")
 						empty := runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
 						require.Equal(t, http.StatusOK, empty.Code, empty.Body.String())
 						require.Contains(t, empty.Body.String(), "still pending confirmation")
@@ -542,15 +653,26 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 						assert.Equal(t, requests[0], receipt.Data.MerchantReference)
 						mu.Unlock()
 					}
+					require.True(t, receipt.Data.RequiresGatewayRefundID)
+					insufficient := reconcile(http.MethodPost, adminToken, "")
+					require.Equal(t, http.StatusConflict, insufficient.Code, insufficient.Body.String())
+					require.Contains(t, insufficient.Body.String(), "REFUND_GATEWAY_PROOF_REQUIRED")
+					gatewayID := "rfd_fixture"
+					if tc.provider == payment.TypeStripe {
+						gatewayID = "re_fixture"
+					}
+					resolve = fmt.Sprintf(`{"attempt_id":%q,"outcome":%q,"evidence":"merchant statement fixture 491","merchant_verification_record":"MERCHANT-CASE-491","gateway_refund_id":%q}`,
+						originalAttempt.RefundAttemptID, outcome, gatewayID)
 					if !tc.lostACK {
-						require.True(t, receipt.Data.NeedsMerchantVerification)
-						insufficient := reconcile(http.MethodPost, adminToken, "")
-						require.Equal(t, http.StatusConflict, insufficient.Code, insufficient.Body.String())
-						require.Contains(t, insufficient.Body.String(), "REFUND_LOOKUP_UNRESOLVED")
-						resolve = fmt.Sprintf(`{"attempt_id":%q,"outcome":"failed","evidence":"merchant verified no payout for this request","merchant_verification_record":"MERCHANT-CASE-491"}`, originalAttempt.RefundAttemptID)
 						if tc.writeFailure == "RFDON:" {
 							lookupUnavailable.Store(true)
+							unavailable := reconcile(http.MethodPost, adminToken, "")
+							require.Equal(t, http.StatusInternalServerError, unavailable.Code, unavailable.Body.String())
+							lookupUnavailable.Store(false)
 						}
+						// This authenticated fixture returns a definitive rejection for the exact request.
+						// Empty lists and the merchant support reference were insufficient to close it.
+						verifiedFailureRequest.Store(&receipt.Data.MerchantReference)
 					}
 					verified := reconcile(http.MethodPost, adminToken, "")
 					require.Equal(t, 200, verified.Code, verified.Body.String())

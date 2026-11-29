@@ -46,16 +46,16 @@ describe('AdminRefundReconcileDialog', () => {
 
     await wrapper.setProps({
       submitting: false,
-      details: { ...wrapper.props('details'), needs_merchant_verification: true },
+      details: { ...wrapper.props('details'), requires_gateway_refund_id: true },
     })
     expect(save.attributes('disabled')).toBeDefined()
-    await wrapper.get('input[minlength="3"]').setValue(' MERCHANT-CASE-491 ')
+    await wrapper.get('input[name="gateway-refund-id"]').setValue(' rf_fixture_491 ')
     expect(save.attributes('disabled')).toBeUndefined()
     await wrapper.get('form').trigger('submit')
     expect(wrapper.emitted('submit')?.[1]).toEqual([{
       attempt_id: '06f69fb247134a339a7bb8348ec49cf2',
       evidence: 'verified in merchant ledger ref 7',
-      merchant_verification_record: 'MERCHANT-CASE-491',
+      gateway_refund_id: 'rf_fixture_491',
       outcome: 'success',
     }])
   })

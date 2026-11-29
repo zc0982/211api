@@ -40,10 +40,10 @@
         </label>
       </fieldset>
 
-      <label v-if="details.needs_merchant_verification" class="block space-y-1 text-sm">
-        <span class="font-medium">{{ t('payment.wallet.reconcileMerchantRecord') }}</span>
-        <span class="block text-gray-500 dark:text-gray-400">{{ t('payment.wallet.reconcileMerchantRecordHint') }}</span>
-        <input v-model="merchantRecord" class="input w-full" minlength="3" maxlength="180" required :disabled="submitting" />
+      <label v-if="details.requires_gateway_refund_id" class="block space-y-1 text-sm">
+        <span class="font-medium">{{ t('payment.wallet.reconcileGatewayRefundID') }}</span>
+        <span class="block text-gray-500 dark:text-gray-400">{{ t('payment.wallet.reconcileGatewayRefundIDHint') }}</span>
+        <input v-model="gatewayRefundID" name="gateway-refund-id" class="input w-full" maxlength="120" required :disabled="submitting" />
       </label>
       <label class="block space-y-1 text-sm">
         <span class="font-medium">{{ t('payment.wallet.reconcileEvidence') }}</span>
@@ -72,16 +72,16 @@ const emit = defineEmits<{
 const { t, locale } = useI18n()
 const outcome = ref<RefundReconciliationRequest['outcome'] | ''>('')
 const evidence = ref('')
-const merchantRecord = ref('')
+const gatewayRefundID = ref('')
 const canSubmit = computed(() => !!outcome.value && !!evidence.value.trim() && !props.submitting &&
-  (!props.details.needs_merchant_verification || Array.from(merchantRecord.value.trim()).length >= 3))
+  (!props.details.requires_gateway_refund_id || /^[a-zA-Z0-9_-]{1,120}$/.test(gatewayRefundID.value.trim())))
 
 function submit() {
   if (!canSubmit.value || !outcome.value) return
   const request: RefundReconciliationRequest = {
     attempt_id: props.details.attempt_id, outcome: outcome.value, evidence: evidence.value.trim(),
   }
-  if (props.details.needs_merchant_verification) request.merchant_verification_record = merchantRecord.value.trim()
+  if (props.details.requires_gateway_refund_id) request.gateway_refund_id = gatewayRefundID.value.trim()
   emit('submit', request)
 }
 

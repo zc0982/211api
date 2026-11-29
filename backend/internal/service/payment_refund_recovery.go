@@ -262,6 +262,9 @@ func (s *PaymentService) claimRefundReplay(ctx context.Context, p *RefundPlan, d
 	if evidence.conflicting {
 		return false, refundEvidenceConflictError()
 	}
+	if evidence.unverifiedLookup {
+		return false, nil
+	}
 	if err := createPaymentAuditLogTx(ctx, tx.Client(), p.OrderID, refundReplayAudit+p.refundAttemptID, map[string]any{
 		"attemptID": p.refundAttemptID, "gatewayAmount": formatGatewayRefundAmount(p.GatewayAmount, p.Order),
 		"currency": PaymentOrderCurrency(p.Order), "deadline": deadline,

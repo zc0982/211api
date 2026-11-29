@@ -71,14 +71,14 @@ export interface RefundReconciliation {
   provider?: string
   submitted_at?: string
   merchant_reference?: string
-  needs_merchant_verification?: boolean
+  requires_gateway_refund_id?: boolean
 }
 
 export interface RefundReconciliationRequest {
   attempt_id: string
   outcome: 'success' | 'failed'
   evidence: string
-  merchant_verification_record?: string
+  gateway_refund_id?: string
 }
 
 export const adminPaymentAPI = {

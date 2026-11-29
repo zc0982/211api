@@ -156,16 +156,13 @@ func (s *PaymentService) finishRefundLookup(ctx context.Context, p *RefundPlan, 
 }
 
 type refundLookupEvidence struct {
-	terminal    *refundTerminalObservation
-	pendingID   string
-	active      bool
-	interrupted bool
-	conflicting bool
+	terminal         *refundTerminalObservation
+	pendingID        string
+	active           bool
+	interrupted      bool
+	conflicting      bool
+	unverifiedLookup bool
 }
-
-// A gateway read error carries no usable observation. Keep persistence failures
-// distinctive so an operator cannot bypass the reservation by supplying a record.
-type refundGatewayLookupError struct{ error }
 
 func refundEvidenceConflictError() error {
 	return infraerrors.Conflict("REFUND_EVIDENCE_CONFLICT", "the gateway returned conflicting evidence for the original refund attempt")
@@ -219,6 +216,9 @@ func readRefundLookupEvidence(ctx context.Context, client *dbent.Client, p *Refu
 	}
 	for _, entry := range entries {
 		if id, ok := strings.CutPrefix(entry.Action, refundLookupStartAudit); ok && !completed[id] {
+			if id != refundInitialSubmissionLookup(p.refundAttemptID) {
+				evidence.unverifiedLookup = true
+			}
 			if time.Since(entry.CreatedAt) < refundSubmissionRecoveryWait {
 				evidence.active = true
 			} else {
@@ -281,7 +281,7 @@ func (s *PaymentService) saveRefundLookupReceipt(ctx context.Context, p *RefundP
 	return tx.Commit()
 }
 
-func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, prov payment.RefundQueryProvider, lookupID string, requestedAt time.Time) (*payment.RefundResponse, error) {
+func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, prov payment.RefundQueryProvider, lookupID string, requestedAt time.Time, manualReference bool) (*payment.RefundResponse, error) {
 	var lookup string
 	if p.durablePreparation {
 		var err error
@@ -304,9 +304,15 @@ func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, 
 	if err != nil {
 		var evidenceConflict *payment.RefundEvidenceConflict
 		if errors.As(err, &evidenceConflict) {
+			if manualReference && !gatewayEvidenceBelongsToRefund(prov, p, evidenceConflict) {
+				if err := s.saveRefundLookupReceipt(finalCtx, p, lookup, OrderStatusRefundPending, nil); err != nil {
+					return nil, err
+				}
+				return nil, infraerrors.Conflict("REFUND_GATEWAY_PROOF_REQUIRED", "the specified gateway refund belongs to a different attempt")
+			}
 			return nil, s.saveConflictingRefundEvidence(finalCtx, p, lookup, evidenceConflict)
 		}
-		if !errors.Is(err, payment.ErrRefundLookupUnavailable) {
+		if !manualReference && !errors.Is(err, payment.ErrRefundLookupUnavailable) {
 			return nil, err
 		}
 		if evidenceErr := s.saveRefundLookupReceipt(finalCtx, p, lookup, OrderStatusRefundPending, nil); evidenceErr != nil {
@@ -315,7 +321,7 @@ func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, 
 		if finishErr := s.finishRefundLookup(finalCtx, p, lookup); finishErr != nil {
 			return nil, finishErr
 		}
-		return nil, &refundGatewayLookupError{fmt.Errorf("query refund: %w", err)}
+		return nil, fmt.Errorf("query refund: %w", err)
 	}
 	if resp == nil {
 		return nil, fmt.Errorf("payment refund query response missing")
@@ -332,6 +338,14 @@ func (s *PaymentService) queryRefundAttempt(ctx context.Context, p *RefundPlan, 
 		return nil, err
 	}
 	return resp, nil
+}
+
+func gatewayEvidenceBelongsToRefund(prov payment.Provider, p *RefundPlan, conflict *payment.RefundEvidenceConflict) bool {
+	if conflict.RequestID == p.refundAttemptID {
+		return true
+	}
+	ref, ok := prov.(payment.RefundMerchantReference)
+	return ok && conflict.RequestID == ref.MerchantRefundReference(paymentRefundRequest(p))
 }
 
 func (s *PaymentService) saveConflictingRefundEvidence(ctx context.Context, p *RefundPlan, lookup string, conflict *payment.RefundEvidenceConflict) error {
