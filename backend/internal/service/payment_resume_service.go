@@ -57,6 +57,7 @@ type ResumeTokenClaims struct {
 type WeChatPaymentResumeClaims struct {
 	TokenType   string `json:"tk,omitempty"`
 	OpenID      string `json:"openid"`
+	AppID       string `json:"aid,omitempty"`
 	PaymentType string `json:"pt,omitempty"`
 	Amount      string `json:"amt,omitempty"`
 	OrderType   string `json:"ot,omitempty"`

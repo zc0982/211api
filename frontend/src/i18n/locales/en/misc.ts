@@ -421,6 +421,7 @@ export default {
       confirmBalance: "Confirm balance payment {amount}",
       createOnlineOrder: "Create order {amount}",
       mixedMethod: "Recharged balance + {method}",
+      wechatContextChanged: "The WeChat payment account changed. Review the updated checkout and authorize again.",
       wechatAlreadyCreated: "This WeChat checkout already created an order. Open your order history to continue.",
       checkoutUnavailable: "Online payment unavailable",
       resumeRefundProcessing: "Resume refund processing",

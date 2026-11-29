@@ -280,7 +280,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	var resumeKey string
+	var resumeKey, wechatOpenIDAppID string
 	if token := strings.TrimSpace(req.WechatResumeToken); token != "" {
 		claims, err := h.paymentService.ParseWeChatPaymentResumeToken(token)
 		if err != nil {
@@ -291,6 +291,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
+		wechatOpenIDAppID = strings.TrimSpace(claims.AppID)
 		if req.OrderType == payment.OrderTypeSubscription {
 			digest := sha256.Sum256([]byte(strconv.FormatInt(subject.UserID, 10) + ":" + token))
 			resumeKey = hex.EncodeToString(digest[:13])
@@ -302,23 +303,24 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		mobile = *req.IsMobile
 	}
 	result, err := h.paymentService.CreateOrder(c.Request.Context(), service.CreateOrderRequest{
-		UserID:          subject.UserID,
-		Amount:          req.Amount,
-		PaymentType:     req.PaymentType,
-		OpenID:          req.OpenID,
-		ClientIP:        c.ClientIP(),
-		IsMobile:        mobile,
-		IsWeChatBrowser: isWeChatBrowser(c),
-		SrcHost:         c.Request.Host,
-		SrcURL:          c.Request.Referer(),
-		ReturnURL:       req.ReturnURL,
-		PaymentSource:   req.PaymentSource,
-		OrderType:       req.OrderType,
-		PlanID:          req.PlanID,
-		UseBalance:      req.UseBalance,
-		ExpectedQuote:   req.ExpectedQuote,
-		WechatResumeKey: resumeKey,
-		Locale:          c.GetHeader("Accept-Language"),
+		UserID:            subject.UserID,
+		Amount:            req.Amount,
+		PaymentType:       req.PaymentType,
+		OpenID:            req.OpenID,
+		ClientIP:          c.ClientIP(),
+		IsMobile:          mobile,
+		IsWeChatBrowser:   isWeChatBrowser(c),
+		SrcHost:           c.Request.Host,
+		SrcURL:            c.Request.Referer(),
+		ReturnURL:         req.ReturnURL,
+		PaymentSource:     req.PaymentSource,
+		OrderType:         req.OrderType,
+		PlanID:            req.PlanID,
+		UseBalance:        req.UseBalance,
+		ExpectedQuote:     req.ExpectedQuote,
+		WechatResumeKey:   resumeKey,
+		WechatOpenIDAppID: wechatOpenIDAppID,
+		Locale:            c.GetHeader("Accept-Language"),
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)

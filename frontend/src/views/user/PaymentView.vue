@@ -1171,6 +1171,9 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     } else if (apiErr.reason === 'RECHARGED_BALANCE_NOT_ENOUGH' || apiErr.reason === 'WALLET_QUOTE_CHANGED') {
       errorMessage.value = t('payment.wallet.balanceChanged')
       void refreshCheckoutWallet()
+    } else if (apiErr.reason === 'WECHAT_CHECKOUT_CONTEXT_CHANGED') {
+      errorMessage.value = t('payment.wallet.wechatContextChanged')
+      void refreshCheckoutWallet()
     } else if (apiErr.reason === 'WECHAT_CHECKOUT_ALREADY_CREATED') {
       errorMessage.value = t('payment.wallet.wechatAlreadyCreated')
       void refreshCheckoutWallet()

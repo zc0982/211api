@@ -37,6 +37,7 @@ export default {
       confirmBalance: "残高で {amount} を支払う",
       createOnlineOrder: "注文する {amount}",
       mixedMethod: "チャージ残高 + {method}",
+      wechatContextChanged: "WeChatの決済アカウントが変更されました。更新後の金額を確認し、再認証してください。",
       wechatAlreadyCreated: "このWeChat決済の注文は作成済みです。注文履歴で確認してください。",
       checkoutUnavailable: "オンライン決済をご利用いただけません",
       resumeRefundProcessing: "返金処理を再開",

@@ -445,6 +445,7 @@ export default {
       confirmBalance: "确认余额支付 {amount}",
       createOnlineOrder: "创建订单 {amount}",
       mixedMethod: "充值余额 + {method}",
+      wechatContextChanged: "微信支付账号已变更，请确认更新后的报价并重新授权。",
       wechatAlreadyCreated: "本次微信付款已建单，请在订单记录中继续处理。",
       checkoutUnavailable: "在线支付暂不可用",
       resumeRefundProcessing: "继续处理退款",

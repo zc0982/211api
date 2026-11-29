@@ -568,13 +568,23 @@ func (s *PaymentService) prepareCreateOrderSelectionContext(ctx context.Context,
 		return ctx, nil
 	}
 	if !s.usesOfficialWxpayVisibleMethod(ctx) {
+		if req.WechatOpenIDAppID != "" {
+			return nil, wechatCheckoutContextChanged()
+		}
 		return ctx, nil
 	}
 	expectedAppID, _, err := s.getWeChatPaymentOAuthCredential(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if req.WechatOpenIDAppID != "" && req.WechatOpenIDAppID != expectedAppID {
+		return nil, wechatCheckoutContextChanged()
+	}
 	return payment.WithWxpayJSAPIAppID(ctx, expectedAppID), nil
+}
+
+func wechatCheckoutContextChanged() error {
+	return infraerrors.Conflict("WECHAT_CHECKOUT_CONTEXT_CHANGED", "the WeChat account changed; authorize the refreshed checkout")
 }
 
 func requestNeedsWeChatJSAPICompatibility(req CreateOrderRequest) bool {

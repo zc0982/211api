@@ -224,9 +224,17 @@ func TestSubscriptionWalletWechatCheckoutLimitsAndOAuthRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, count)
 
+	resumeBody := fmt.Sprintf(`{"payment_type":"wxpay","wechat_resume_token":%q}`, token)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyWeChatConnectAppID, "incompatible-app"))
+	changed := request(http.MethodPost, "/api/v1/payment/orders", resumeBody, wxUA, nil)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	require.Contains(t, changed.Body.String(), "WECHAT_CHECKOUT_CONTEXT_CHANGED")
+	require.Zero(t, paymentCalls.Load())
+	assertCheckoutWallet(t, pay, buyer.ID, 29, 19)
+	require.NoError(t, settings.Set(ctx, service.SettingKeyWeChatConnectAppID, "compatible-app"))
+
 	// Uses the actual wallet balance at the time of the resumed request.
 	require.NoError(t, users.DeductBalance(ctx, buyer.ID, 12.50))
-	resumeBody := fmt.Sprintf(`{"payment_type":"wxpay","wechat_resume_token":%q}`, token)
 	resumed := request(http.MethodPost, "/api/v1/payment/orders", resumeBody, wxUA, nil)
 	require.Equal(t, http.StatusOK, resumed.Code, resumed.Body.String())
 	var second struct{ Data service.CreateOrderResponse }

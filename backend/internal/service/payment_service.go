@@ -77,25 +77,26 @@ type SubscriptionCheckoutQuote struct {
 }
 
 type CreateOrderRequest struct {
-	UserID          int64
-	Amount          float64
-	PaymentType     string
-	OpenID          string
-	ClientIP        string
-	IsMobile        bool
-	IsWeChatBrowser bool
-	SrcHost         string
-	SrcURL          string
-	ReturnURL       string
-	PaymentSource   string
-	OrderType       string
-	PlanID          int64
-	Locale          string
-	UseBalance      bool
-	ExpectedQuote   *SubscriptionCheckoutQuote
-	WechatResumeKey string
-	walletAvailable float64
-	walletDeduction float64
+	UserID            int64
+	Amount            float64
+	PaymentType       string
+	OpenID            string
+	ClientIP          string
+	IsMobile          bool
+	IsWeChatBrowser   bool
+	SrcHost           string
+	SrcURL            string
+	ReturnURL         string
+	PaymentSource     string
+	OrderType         string
+	PlanID            int64
+	Locale            string
+	UseBalance        bool
+	ExpectedQuote     *SubscriptionCheckoutQuote
+	WechatResumeKey   string
+	WechatOpenIDAppID string
+	walletAvailable   float64
+	walletDeduction   float64
 }
 
 type CreateOrderResponse struct {

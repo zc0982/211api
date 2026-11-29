@@ -459,6 +459,7 @@ func (h *AuthHandler) WeChatPaymentOAuthCallback(c *gin.Context) {
 
 	resumeToken, err := h.wechatPaymentResumeService().CreateWeChatPaymentResumeToken(service.WeChatPaymentResumeClaims{
 		OpenID:      openid,
+		AppID:       cfg.appID,
 		PaymentType: paymentContext.PaymentType,
 		Amount:      paymentContext.Amount,
 		OrderType:   paymentContext.OrderType,
