@@ -37,17 +37,20 @@ import (
 
 func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		provider string
-		lostACK  bool
-		age      time.Duration
-		manual   bool
+		name         string
+		provider     string
+		lostACK      bool
+		age          time.Duration
+		manual       bool
+		writeFailure string
 	}{
-		{"Airwallex stopped before HTTP", payment.TypeAirwallex, false, 3 * time.Minute, true},
-		{"Airwallex accepted but hidden from its refund list", payment.TypeAirwallex, true, 0, true},
-		{"Stripe stopped before HTTP", payment.TypeStripe, false, 3 * time.Minute, false},
-		{"Stripe accepted but hidden within replay window", payment.TypeStripe, true, 22 * time.Hour, false},
-		{"Stripe accepted after replay cutoff", payment.TypeStripe, true, 23*time.Hour + time.Second, true},
+		{"Airwallex stopped before HTTP", payment.TypeAirwallex, false, 3 * time.Minute, true, ""},
+		{"Airwallex accepted but hidden from its refund list", payment.TypeAirwallex, true, 0, true, ""},
+		{"Airwallex confirmation followed by ledger rollback and concurrent manual decision", payment.TypeAirwallex, true, 0, true, "REFUND_SUCCESS:"},
+		{"Airwallex confirmation observation itself failed", payment.TypeAirwallex, true, 0, true, "REFUND_FINAL:"},
+		{"Stripe stopped before HTTP", payment.TypeStripe, false, 3 * time.Minute, false, ""},
+		{"Stripe accepted but hidden within replay window", payment.TypeStripe, true, 22 * time.Hour, false, ""},
+		{"Stripe accepted after replay cutoff", payment.TypeStripe, true, 23*time.Hour + time.Second, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -55,7 +58,12 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 			pay, cfg := walletTestCheckoutService(t, client, users, "1", "0", nil)
 			buyer := creditCheckoutFixture(t, ctx, client, users, recharge, 15)
 
-			var stopBeforeHTTP, loseACK atomic.Bool
+			var stopBeforeHTTP, loseACK, showAirwallexRefund, pauseLookup atomic.Bool
+			var listReads atomic.Int32
+			lookupStarted := make(chan struct{})
+			releaseLookup := make(chan struct{})
+			release := sync.OnceFunc(func() { close(releaseLookup) })
+			defer release()
 			var firstKey string
 			var mu sync.Mutex
 			var requests []string
@@ -100,7 +108,19 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 					outboundPayouts[body.RequestID] = "accepted"
 					_, _ = fmt.Fprint(w, `{"id":"rfd_fixture","status":"SETTLED"}`)
 				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds":
-					_, _ = fmt.Fprint(w, `{"items":[],"has_more":false}`)
+					listReads.Add(1)
+					if pauseLookup.CompareAndSwap(true, false) {
+						close(lookupStarted)
+						<-releaseLookup
+					}
+					if showAirwallexRefund.Load() {
+						mu.Lock()
+						key := requests[0]
+						mu.Unlock()
+						_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_fixture","request_id":%q,"amount":1.00,"currency":"USD","payment_intent_id":"pi_refund_fixture","status":"SETTLED"}],"has_more":false}`, key)
+					} else {
+						_, _ = fmt.Fprint(w, `{"items":[],"has_more":false}`)
+					}
 				case r.Method == http.MethodGet && r.URL.Path == "/v1/refunds":
 					_, _ = fmt.Fprint(w, `{"object":"list","data":[],"has_more":false,"url":"/v1/refunds"}`)
 				default:
@@ -210,7 +230,87 @@ func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
 			query := func() *httptest.ResponseRecorder {
 				return walletAdminRefundRequest(restarted, restartCfg, service.RoleAdmin, http.MethodPost, base+"/query", "")
 			}
-			if !tc.manual {
+			if tc.writeFailure != "" {
+				var failAudit atomic.Bool
+				client.PaymentAuditLog.Use(func(next dbent.Mutator) dbent.Mutator {
+					return dbent.MutateFunc(func(ctx context.Context, mutation dbent.Mutation) (dbent.Value, error) {
+						if log, ok := mutation.(*dbent.PaymentAuditLogMutation); ok && failAudit.Load() {
+							if action, _ := log.Action(); strings.HasPrefix(action, tc.writeFailure) {
+								return nil, fmt.Errorf("isolated write failure for %s", tc.writeFailure)
+							}
+						}
+						return next.Mutate(ctx, mutation)
+					})
+				})
+				engine, adminToken, _, _ := walletRealRefundAdminRoutes(t, client, users, restarted, restartCfg)
+				decision := fmt.Sprintf(`{"attempt_id":%q,"outcome":"failed","evidence":"checked merchant statement fixture"}`, originalAttempt.RefundAttemptID)
+				manual := func(router *gin.Engine, token string) *httptest.ResponseRecorder {
+					return runRefundAdminRoute(router, http.MethodPost, base+"/reconciliation", decision, token, "")
+				}
+				showAirwallexRefund.Store(true)
+				failAudit.Store(true)
+				var failed *httptest.ResponseRecorder
+				if tc.writeFailure == "REFUND_SUCCESS:" {
+					pauseLookup.Store(true)
+					blocked := make(chan *httptest.ResponseRecorder, 1)
+					go func() {
+						blocked <- runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+					}()
+					select {
+					case <-lookupStarted:
+					case <-time.After(10 * time.Second):
+						t.Fatal("gateway lookup did not reach its observation boundary")
+					}
+					opposite := manual(engine, adminToken)
+					require.Equal(t, http.StatusConflict, opposite.Code, opposite.Body.String())
+					require.Contains(t, opposite.Body.String(), "REFUND_LOOKUP_UNRESOLVED")
+					release()
+					failed = <-blocked
+				} else {
+					failed = runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+				}
+				require.Equal(t, http.StatusInternalServerError, failed.Code, failed.Body.String())
+				stored, err := client.PaymentOrder.Get(ctx, created.OrderID)
+				require.NoError(t, err)
+				require.Equal(t, service.OrderStatusRefundPending, stored.Status)
+				require.Equal(t, originalAttempt.RefundAttemptID, stored.RefundAttemptID)
+				require.Zero(t, stored.SettledRefundAmount)
+				assertCheckoutWallet(t, restarted, buyer.ID, 10, 0)
+				terminalRecords, err := client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(stored.ID, 10)),
+					paymentauditlog.ActionEQ("REFUND_FINAL:"+stored.RefundAttemptID)).Count(ctx)
+				require.NoError(t, err)
+				failAudit.Store(false)
+				showAirwallexRefund.Store(false)
+				restartedAgain, cfgAgain := walletTestCheckoutService(t, client, users, "1", "0", nil)
+				engine, adminToken, _, _ = walletRealRefundAdminRoutes(t, client, users, restartedAgain, cfgAgain)
+				readBefore := listReads.Load()
+				if tc.writeFailure == "REFUND_FINAL:" {
+					require.Zero(t, terminalRecords)
+					empty := runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+					require.Equal(t, http.StatusOK, empty.Code, empty.Body.String())
+					require.Contains(t, empty.Body.String(), "still pending confirmation")
+					opposite := manual(engine, adminToken)
+					require.Equal(t, http.StatusConflict, opposite.Code, opposite.Body.String())
+					require.Contains(t, opposite.Body.String(), "REFUND_LOOKUP_UNRESOLVED")
+					showAirwallexRefund.Store(true)
+				} else {
+					require.Equal(t, 1, terminalRecords)
+					opposite := manual(engine, adminToken)
+					require.Equal(t, http.StatusConflict, opposite.Code, opposite.Body.String())
+					require.Contains(t, opposite.Body.String(), "REFUND_OUTCOME_NOT_UNKNOWN")
+				}
+				retry := runRefundAdminRoute(engine, http.MethodPost, base, body, adminToken, "")
+				require.Equal(t, http.StatusBadRequest, retry.Code, retry.Body.String())
+				require.Contains(t, retry.Body.String(), "INVALID_STATUS")
+				done := runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+				require.Equal(t, http.StatusOK, done.Code, done.Body.String())
+				require.Contains(t, done.Body.String(), `"success":true`)
+				if terminalRecords == 1 {
+					require.Equal(t, readBefore, listReads.Load(), "restart should settle the persisted confirmation without a gateway read")
+				}
+				repeat := runRefundAdminRoute(engine, http.MethodPost, base+"/query", "", adminToken, "")
+				require.Equal(t, http.StatusBadRequest, repeat.Code, repeat.Body.String())
+			} else if !tc.manual {
 				if tc.lostACK {
 					early := walletAdminRefundRequest(restarted, restartCfg, service.RoleAdmin, http.MethodGet, base+"/reconciliation", "")
 					require.Equal(t, 409, early.Code, early.Body.String())

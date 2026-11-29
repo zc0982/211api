@@ -52,7 +52,7 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 		}
 	}
 	if req.WechatOpenIDAppID != "" {
-		if _, err := s.prepareCreateOrderSelectionContext(ctx, req); err != nil {
+		if err := s.validateWechatResumeChannel(ctx, req); err != nil {
 			return nil, err
 		}
 	}
@@ -591,7 +591,27 @@ func (s *PaymentService) prepareCreateOrderSelectionContext(ctx context.Context,
 }
 
 func wechatCheckoutContextChanged() error {
-	return infraerrors.Conflict("WECHAT_CHECKOUT_CONTEXT_CHANGED", "the WeChat account changed; authorize the refreshed checkout")
+	return infraerrors.Conflict("WECHAT_CHECKOUT_CONTEXT_CHANGED", "the WeChat account or payment channel changed; confirm checkout again")
+}
+
+func (s *PaymentService) validateWechatResumeChannel(ctx context.Context, req CreateOrderRequest) error {
+	selection, err := s.prepareCreateOrderSelectionContext(ctx, req)
+	if err != nil {
+		return err
+	}
+	methods, err := s.configService.getAvailableMethodLimits(selection, false)
+	if err != nil {
+		return err
+	}
+	method := methods.Methods[req.PaymentType]
+	digits := int32(method.CurrencyFractionDigits)
+	for _, limits := range method.SubscriptionLimits {
+		minimum := decimal.Max(decimal.NewFromInt(1), decimal.NewFromFloat(limits.SingleMin).Shift(digits).Ceil()).Shift(-digits)
+		if limits.Allows(minimum.InexactFloat64()) {
+			return nil
+		}
+	}
+	return wechatCheckoutContextChanged()
 }
 
 func requestNeedsWeChatJSAPICompatibility(req CreateOrderRequest) bool {

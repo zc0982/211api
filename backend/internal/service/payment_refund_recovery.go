@@ -201,6 +201,10 @@ func (s *PaymentService) replayPendingRefund(ctx context.Context, p *RefundPlan,
 	if !claimed {
 		return pending, nil
 	}
+	lookup, err := s.beginRefundLookup(ctx, p)
+	if err != nil {
+		return nil, err
+	}
 	request := paymentRefundRequest(p)
 	request.Amount = sent.GatewayAmount
 	request.Reason = sent.Reason
@@ -210,20 +214,19 @@ func (s *PaymentService) replayPendingRefund(ctx context.Context, p *RefundPlan,
 	sendCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	resp, err := sendGatewayRefund(sendCtx, p, prov, request, "")
-	// A request error does not establish what happened to the first request.
-	if err != nil || resp == nil || resp.RefundID == "" {
-		return pending, nil
-	}
 	finalCtx, cancelFinal := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelFinal()
-	switch resp.Status {
-	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
-		return s.finalizePendingRefundSuccess(finalCtx, p)
-	case payment.ProviderStatusFailed:
-		return s.finalizeRefundFailed(finalCtx, p, validateRefundProviderResponse(resp))
-	default:
-		return pending, s.recordObservedRefund(finalCtx, p, resp.RefundID)
+	// A request error does not establish what happened to the first request.
+	if err != nil || resp == nil || resp.RefundID == "" {
+		return pending, s.finishRefundLookup(finalCtx, p, lookup)
 	}
+	if err := s.saveRefundLookupResult(finalCtx, p, lookup, resp); err != nil {
+		return nil, err
+	}
+	if status := refundTerminalStatus(resp); status != "" {
+		return s.settleKnownRefund(finalCtx, p, status)
+	}
+	return pending, nil
 }
 
 func (s *PaymentService) claimRefundReplay(ctx context.Context, p *RefundPlan, deadline time.Time) (bool, error) {
@@ -241,7 +244,7 @@ func (s *PaymentService) claimRefundReplay(ctx context.Context, p *RefundPlan, d
 	}
 	claimed, err := tx.PaymentAuditLog.Query().Where(
 		paymentauditlog.OrderIDEQ(strconv.FormatInt(p.OrderID, 10)),
-		paymentauditlog.ActionIn(refundReplayAudit+p.refundAttemptID, refundObservedAudit+p.refundAttemptID),
+		paymentauditlog.ActionIn(refundReplayAudit+p.refundAttemptID, refundObservedAudit+p.refundAttemptID, refundTerminalAudit+p.refundAttemptID),
 	).Exist(ctx)
 	if err != nil || claimed || !time.Now().Before(deadline) {
 		return false, err

@@ -105,26 +105,18 @@ func TestSubscriptionWalletRefundLookupAndFinalizationStayOnOriginalAttempt(t *t
 			type staleQueryKey struct{}
 			pause := make(chan struct{})
 			resume := make(chan struct{})
-			client.PaymentAuditLog.Intercept(dbent.InterceptFunc(func(next dbent.Querier) dbent.Querier {
-				return dbent.QuerierFunc(func(ctx context.Context, query dbent.Query) (dbent.Value, error) {
-					if ctx.Value(staleQueryKey{}) != nil {
-						close(pause)
-						select {
-						case <-resume:
-						case <-ctx.Done():
-							return nil, ctx.Err()
-						}
-					}
-					return next.Query(ctx, query)
-				})
-			}))
-
 			var firstID, secondID string
-			staleRequest := make(chan payment.RefundQueryRequest, 1)
+			var staleRequest payment.RefundQueryRequest
 			gw := &refundAttemptGateway{query: func(ctx context.Context, req payment.RefundQueryRequest) (string, error) {
 				if ctx.Value(staleQueryKey{}) != nil {
-					staleRequest <- req
-					return tc.lateStatus, nil
+					staleRequest = req
+					close(pause)
+					select {
+					case <-resume:
+						return tc.lateStatus, nil
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
 				}
 				if req.AttemptID == firstID {
 					return payment.ProviderStatusFailed, nil
@@ -153,8 +145,11 @@ func TestSubscriptionWalletRefundLookupAndFinalizationStayOnOriginalAttempt(t *t
 			select {
 			case <-pause:
 			case <-ctx.Done():
-				t.Fatal("lookup did not reach the refund audit")
+				t.Fatal("lookup did not reach the gateway")
 			}
+			require.Equal(t, firstID, staleRequest.AttemptID)
+			require.Equal(t, "rf_"+firstID, staleRequest.RefundID)
+			require.Equal(t, "2.00", staleRequest.Amount)
 
 			result, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
 			require.NoError(t, err)
@@ -176,10 +171,6 @@ func TestSubscriptionWalletRefundLookupAndFinalizationStayOnOriginalAttempt(t *t
 			case <-ctx.Done():
 				t.Fatal("stale lookup did not finish")
 			}
-			recorded := <-staleRequest
-			require.Equal(t, firstID, recorded.AttemptID)
-			require.Equal(t, "rf_"+firstID, recorded.RefundID)
-			require.Equal(t, "2.00", recorded.Amount)
 			current := assertRefundAttemptAccounting(t, ctx, client, order.ID, OrderStatusRefundPending, 0, 8, 10, 0)
 			require.Equal(t, secondID, current.RefundAttemptID)
 			require.Equal(t, tc.nextAmount, current.RefundAmount)

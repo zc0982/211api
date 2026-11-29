@@ -104,7 +104,7 @@ func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64
 	if err != nil {
 		return nil, nil, err
 	}
-	if _, ok := prov.(payment.RefundQueryProvider); ok && prov.ProviderKey() != payment.TypeAirwallex && prov.ProviderKey() != payment.TypeStripe {
+	if _, ok := prov.(payment.RefundQueryProvider); ok && !refundLookupCanRaceManual(prov) {
 		return nil, nil, infraerrors.BadRequest("REFUND_QUERY_AVAILABLE", "verify this refund using its gateway query")
 	}
 	if err := validateProviderSnapshotMetadata(o, prov.ProviderKey(), providerMerchantIdentityMetadata(prov)); err != nil {
@@ -153,6 +153,15 @@ func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64
 		p.Order = o
 	}
 	detail.applyTo(p)
+	if lookup, ok := prov.(payment.RefundQueryProvider); settle && ok {
+		result, err := s.queryRefundAttempt(ctx, p, lookup, "", detail.requestedAt)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !result.AttemptNotFound || result.RefundID != "" || result.Status != payment.ProviderStatusPending {
+			return nil, nil, refundAlreadyObservedError()
+		}
+	}
 	details := &ManualRefundDetails{
 		OrderID: orderID, OrderNo: p.Order.OutTradeNo, TradeNo: p.Order.PaymentTradeNo,
 		AttemptID: p.refundAttemptID, GatewayAmount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
@@ -169,11 +178,28 @@ func refundAlreadyObservedError() error {
 }
 
 func verifyRefundNotObserved(ctx context.Context, client *dbent.Client, p *RefundPlan) error {
-	observed, err := refundObservedID(ctx, client, p)
-	if err == nil && observed != "" {
+	terminal, err := refundTerminalAuditLookup(ctx, client, p)
+	if err != nil {
+		return err
+	}
+	if terminal != nil {
 		return refundAlreadyObservedError()
 	}
-	return err
+	observed, err := refundObservedID(ctx, client, p)
+	if err != nil {
+		return err
+	}
+	if observed != "" {
+		return refundAlreadyObservedError()
+	}
+	incomplete, err := hasIncompleteRefundLookup(ctx, client, p)
+	if err != nil {
+		return err
+	}
+	if incomplete {
+		return infraerrors.Conflict("REFUND_LOOKUP_UNRESOLVED", "complete the gateway lookup before reconciling this refund")
+	}
+	return nil
 }
 
 func writeManualRefundAudit(ctx context.Context, client *dbent.Client, p *RefundPlan) error {

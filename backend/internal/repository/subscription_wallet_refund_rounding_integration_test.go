@@ -24,18 +24,23 @@ import (
 func TestSubscriptionWalletRefundGatewayRoundingRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
+		currency  string
+		price     float64
 		principal float64
 		invalid   float64
 		partial   []float64
 		payouts   []json.Number
 	}{
-		{"online only", 0, 0.01, []float64{2.49, 2.49}, []json.Number{"2", "3", "15"}},
-		{"mixed wallet and gateway", 15, 15.01, []float64{8, 9.49}, []json.Number{"2", "3"}},
-		{"wallet only", 20, 0, []float64{8}, nil},
+		{"JPY online only", "JPY", 20, 0, 0.01, []float64{2.49, 2.49}, []json.Number{"2", "3", "15"}},
+		{"JPY mixed wallet and gateway", "JPY", 20, 15, 15.01, []float64{8, 9.49}, []json.Number{"2", "3"}},
+		{"wallet only", "JPY", 20, 20, 0, []float64{8}, nil},
+		{"USD payable cent tail", "USD", 10, 0, 0, []float64{9.99}, []json.Number{"9.99", "0.01"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
 			client, recharge, _, users, plan := newWalletPaymentTest(t)
+			plan, err := client.SubscriptionPlan.UpdateOneID(plan.ID).SetPrice(tc.price).Save(ctx)
+			require.NoError(t, err)
 			pay, cfg := walletTestCheckoutService(t, client, users, "0", "0", nil)
 			buyer := mustCreateUser(t, client, &service.User{Balance: 10})
 			if tc.principal > 0 {
@@ -83,17 +88,17 @@ func TestSubscriptionWalletRefundGatewayRoundingRequests(t *testing.T) {
 				Enabled: true, RefundEnabled: true, SupportedTypes: []string{payment.TypeAirwallex},
 				Config: map[string]string{
 					"clientId": uuid.NewString(), "apiKey": "local-fixture", "webhookSecret": "local-fixture",
-					"apiBase": "https://api-demo.airwallex.com/api/v1", "currency": "JPY",
+					"apiBase": "https://api-demo.airwallex.com/api/v1", "currency": tc.currency,
 				},
 			})
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = client.PaymentProviderInstance.DeleteOneID(inst.ID).Exec(ctx) })
 			recorder, created := submitWalletCheckout(t, pay, cfg, buyer.ID, plan.ID, payment.TypeAirwallex, tc.principal > 0, nil)
 			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
-			if tc.principal < 20 {
+			if tc.principal < tc.price {
 				require.NoError(t, pay.HandlePaymentNotification(ctx, &payment.PaymentNotification{
 					OrderID: created.OutTradeNo, TradeNo: "int_rounding_fixture", Amount: created.PayAmount,
-					Status: payment.ProviderStatusSuccess, Metadata: map[string]string{"currency": "JPY"},
+					Status: payment.ProviderStatusSuccess, Metadata: map[string]string{"currency": tc.currency},
 				}, payment.TypeAirwallex))
 			}
 			before, err := client.PaymentOrder.Get(ctx, created.OrderID)
@@ -151,7 +156,7 @@ func TestSubscriptionWalletRefundGatewayRoundingRequests(t *testing.T) {
 			after, err := client.PaymentOrder.Get(ctx, created.OrderID)
 			require.NoError(t, err)
 			require.Equal(t, service.OrderStatusRefunded, after.Status)
-			require.Equal(t, 20.0, after.SettledRefundAmount)
+			require.Equal(t, tc.price, after.SettledRefundAmount)
 			require.Equal(t, tc.payouts, gatewayPayouts)
 			var emitted float64
 			for _, amount := range gatewayPayouts {

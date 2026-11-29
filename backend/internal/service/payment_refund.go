@@ -748,6 +748,11 @@ func validateRefundProviderResponse(resp *payment.RefundResponse) error {
 func (s *PaymentService) finishRefund(ctx context.Context, p *RefundPlan, resp *payment.RefundResponse) (*RefundResult, error) {
 	finalCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	if resp != nil {
+		if err := s.recordRefundTerminal(finalCtx, p, resp, OrderStatusRefunding); err != nil {
+			return nil, err
+		}
+	}
 	if err := validateRefundProviderResponse(resp); err != nil {
 		return s.handleGwFail(finalCtx, p, err)
 	}
@@ -794,46 +799,13 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		return nil, infraerrors.BadRequest("INVALID_STATUS", "only refund pending orders can be finalized")
 	}
 
-	prov, err := s.getRefundProvider(ctx, o)
-	if err != nil {
-		return nil, fmt.Errorf("get refund provider: %w", err)
-	}
-	if err := validateProviderSnapshotMetadata(o, prov.ProviderKey(), providerMerchantIdentityMetadata(prov)); err != nil {
-		return nil, err
-	}
-	queryProvider, ok := prov.(payment.RefundQueryProvider)
-	if !ok {
-		return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "this payment provider does not support refund status query; please verify manually")
-	}
-
 	pendingDetail, err := s.latestRefundPendingDetail(ctx, o)
 	if err != nil {
 		return nil, err
 	}
 	plan := s.refundFinalizePlan(o)
-	gatewayAmount := formatGatewayRefundAmount(plan.GatewayAmount, o)
 	if err := verifyRefundAttemptAmounts(o, plan, pendingDetail); err != nil {
 		return nil, err
-	}
-	lookupID := pendingDetail.RefundID
-	if pendingDetail.OutcomeUnknown && lookupID == "" {
-		lookupID, err = refundObservedID(ctx, s.entClient, plan)
-		if err != nil {
-			return nil, err
-		}
-	}
-	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
-	resp, err := queryProvider.QueryRefund(ctx, payment.RefundQueryRequest{
-		TradeNo:     o.PaymentTradeNo,
-		OrderID:     o.OutTradeNo,
-		RefundID:    lookupID,
-		Amount:      gatewayAmount,
-		AttemptID:   o.RefundAttemptID,
-		RequestedAt: pendingDetail.requestedAt,
-	})
-	finishProviderCall()
-	if err != nil {
-		return nil, fmt.Errorf("query refund: %w", err)
 	}
 	switch {
 	case pendingDetail.DeductionHeld:
@@ -846,32 +818,49 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 			return early, nil
 		}
 	}
-	if o.RefundAttemptID != "" && resp != nil && resp.RefundID != "" && lookupID != "" && resp.RefundID != lookupID {
-		return nil, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "gateway returned a different refund identifier")
-	}
-	if resp == nil {
-		return nil, fmt.Errorf("payment refund query response missing")
-	}
-	switch strings.TrimSpace(resp.Status) {
-	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
-		return s.finalizePendingRefundSuccess(ctx, plan)
-	case payment.ProviderStatusPending:
-		if pendingDetail.OutcomeUnknown && pendingDetail.DurablePreparation && lookupID == "" {
-			if resp.AttemptNotFound {
-				return s.replayPendingRefund(ctx, plan, prov)
-			}
-			if resp.RefundID != "" {
-				if err := s.recordObservedRefund(ctx, plan, resp.RefundID); err != nil {
-					return nil, err
-				}
-			}
+	if pendingDetail.DurablePreparation {
+		terminal, err := refundTerminalAuditLookup(ctx, s.entClient, plan)
+		if err != nil {
+			return nil, err
 		}
-		return &RefundResult{Success: false, Warning: "gateway refund is still pending confirmation"}, nil
-	case payment.ProviderStatusFailed:
-		return s.finalizeRefundFailed(ctx, plan, validateRefundProviderResponse(resp))
-	default:
+		if terminal != nil {
+			return s.settleKnownRefund(ctx, plan, terminal.Status)
+		}
+	}
+
+	prov, err := s.getRefundProvider(ctx, o)
+	if err != nil {
+		return nil, fmt.Errorf("get refund provider: %w", err)
+	}
+	if err := validateProviderSnapshotMetadata(o, prov.ProviderKey(), providerMerchantIdentityMetadata(prov)); err != nil {
+		return nil, err
+	}
+	queryProvider, ok := prov.(payment.RefundQueryProvider)
+	if !ok {
+		return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "this payment provider does not support refund status query; please verify manually")
+	}
+
+	lookupID := pendingDetail.RefundID
+	if pendingDetail.OutcomeUnknown && lookupID == "" {
+		lookupID, err = refundObservedID(ctx, s.entClient, plan)
+		if err != nil {
+			return nil, err
+		}
+	}
+	resp, err := s.queryRefundAttempt(ctx, plan, queryProvider, lookupID, pendingDetail.requestedAt)
+	if err != nil {
+		return nil, err
+	}
+	if status := refundTerminalStatus(resp); status != "" {
+		return s.settleKnownRefund(ctx, plan, status)
+	}
+	if strings.TrimSpace(resp.Status) != payment.ProviderStatusPending {
 		return nil, fmt.Errorf("payment refund query returned unknown status: %s", strings.TrimSpace(resp.Status))
 	}
+	if pendingDetail.OutcomeUnknown && pendingDetail.DurablePreparation && lookupID == "" && resp.AttemptNotFound {
+		return s.replayPendingRefund(ctx, plan, prov)
+	}
+	return &RefundResult{Warning: "gateway refund is still pending confirmation"}, nil
 }
 
 func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *RefundPlan) (_ *RefundResult, err error) {
