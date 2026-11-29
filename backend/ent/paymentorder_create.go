@@ -123,6 +123,20 @@ func (_c *PaymentOrderCreate) SetNillableBalanceStatus(v *string) *PaymentOrderC
 	return _c
 }
 
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (_c *PaymentOrderCreate) SetWalletRecoveryDeadline(v time.Time) *PaymentOrderCreate {
+	_c.mutation.SetWalletRecoveryDeadline(v)
+	return _c
+}
+
+// SetNillableWalletRecoveryDeadline sets the "wallet_recovery_deadline" field if the given value is not nil.
+func (_c *PaymentOrderCreate) SetNillableWalletRecoveryDeadline(v *time.Time) *PaymentOrderCreate {
+	if v != nil {
+		_c.SetWalletRecoveryDeadline(*v)
+	}
+	return _c
+}
+
 // SetSettledRefundAmount sets the "settled_refund_amount" field.
 func (_c *PaymentOrderCreate) SetSettledRefundAmount(v float64) *PaymentOrderCreate {
 	_c.mutation.SetSettledRefundAmount(v)
@@ -311,6 +325,20 @@ func (_c *PaymentOrderCreate) SetStatus(v string) *PaymentOrderCreate {
 func (_c *PaymentOrderCreate) SetNillableStatus(v *string) *PaymentOrderCreate {
 	if v != nil {
 		_c.SetStatus(*v)
+	}
+	return _c
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (_c *PaymentOrderCreate) SetRefundAttemptID(v string) *PaymentOrderCreate {
+	_c.mutation.SetRefundAttemptID(v)
+	return _c
+}
+
+// SetNillableRefundAttemptID sets the "refund_attempt_id" field if the given value is not nil.
+func (_c *PaymentOrderCreate) SetNillableRefundAttemptID(v *string) *PaymentOrderCreate {
+	if v != nil {
+		_c.SetRefundAttemptID(*v)
 	}
 	return _c
 }
@@ -601,6 +629,10 @@ func (_c *PaymentOrderCreate) defaults() {
 		v := paymentorder.DefaultStatus
 		_c.mutation.SetStatus(v)
 	}
+	if _, ok := _c.mutation.RefundAttemptID(); !ok {
+		v := paymentorder.DefaultRefundAttemptID
+		_c.mutation.SetRefundAttemptID(v)
+	}
 	if _, ok := _c.mutation.RefundAmount(); !ok {
 		v := paymentorder.DefaultRefundAmount
 		_c.mutation.SetRefundAmount(v)
@@ -724,6 +756,14 @@ func (_c *PaymentOrderCreate) check() error {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.status": %w`, err)}
 		}
 	}
+	if _, ok := _c.mutation.RefundAttemptID(); !ok {
+		return &ValidationError{Name: "refund_attempt_id", err: errors.New(`ent: missing required field "PaymentOrder.refund_attempt_id"`)}
+	}
+	if v, ok := _c.mutation.RefundAttemptID(); ok {
+		if err := paymentorder.RefundAttemptIDValidator(v); err != nil {
+			return &ValidationError{Name: "refund_attempt_id", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.refund_attempt_id": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.RefundAmount(); !ok {
 		return &ValidationError{Name: "refund_amount", err: errors.New(`ent: missing required field "PaymentOrder.refund_amount"`)}
 	}
@@ -826,6 +866,10 @@ func (_c *PaymentOrderCreate) createSpec() (*PaymentOrder, *sqlgraph.CreateSpec)
 		_spec.SetField(paymentorder.FieldBalanceStatus, field.TypeString, value)
 		_node.BalanceStatus = value
 	}
+	if value, ok := _c.mutation.WalletRecoveryDeadline(); ok {
+		_spec.SetField(paymentorder.FieldWalletRecoveryDeadline, field.TypeTime, value)
+		_node.WalletRecoveryDeadline = &value
+	}
 	if value, ok := _c.mutation.SettledRefundAmount(); ok {
 		_spec.SetField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
 		_node.SettledRefundAmount = value
@@ -889,6 +933,10 @@ func (_c *PaymentOrderCreate) createSpec() (*PaymentOrder, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(paymentorder.FieldStatus, field.TypeString, value)
 		_node.Status = value
+	}
+	if value, ok := _c.mutation.RefundAttemptID(); ok {
+		_spec.SetField(paymentorder.FieldRefundAttemptID, field.TypeString, value)
+		_node.RefundAttemptID = value
 	}
 	if value, ok := _c.mutation.RefundAmount(); ok {
 		_spec.SetField(paymentorder.FieldRefundAmount, field.TypeFloat64, value)
@@ -1183,6 +1231,24 @@ func (u *PaymentOrderUpsert) UpdateBalanceStatus() *PaymentOrderUpsert {
 	return u
 }
 
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (u *PaymentOrderUpsert) SetWalletRecoveryDeadline(v time.Time) *PaymentOrderUpsert {
+	u.Set(paymentorder.FieldWalletRecoveryDeadline, v)
+	return u
+}
+
+// UpdateWalletRecoveryDeadline sets the "wallet_recovery_deadline" field to the value that was provided on create.
+func (u *PaymentOrderUpsert) UpdateWalletRecoveryDeadline() *PaymentOrderUpsert {
+	u.SetExcluded(paymentorder.FieldWalletRecoveryDeadline)
+	return u
+}
+
+// ClearWalletRecoveryDeadline clears the value of the "wallet_recovery_deadline" field.
+func (u *PaymentOrderUpsert) ClearWalletRecoveryDeadline() *PaymentOrderUpsert {
+	u.SetNull(paymentorder.FieldWalletRecoveryDeadline)
+	return u
+}
+
 // SetSettledRefundAmount sets the "settled_refund_amount" field.
 func (u *PaymentOrderUpsert) SetSettledRefundAmount(v float64) *PaymentOrderUpsert {
 	u.Set(paymentorder.FieldSettledRefundAmount, v)
@@ -1450,6 +1516,18 @@ func (u *PaymentOrderUpsert) SetStatus(v string) *PaymentOrderUpsert {
 // UpdateStatus sets the "status" field to the value that was provided on create.
 func (u *PaymentOrderUpsert) UpdateStatus() *PaymentOrderUpsert {
 	u.SetExcluded(paymentorder.FieldStatus)
+	return u
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (u *PaymentOrderUpsert) SetRefundAttemptID(v string) *PaymentOrderUpsert {
+	u.Set(paymentorder.FieldRefundAttemptID, v)
+	return u
+}
+
+// UpdateRefundAttemptID sets the "refund_attempt_id" field to the value that was provided on create.
+func (u *PaymentOrderUpsert) UpdateRefundAttemptID() *PaymentOrderUpsert {
+	u.SetExcluded(paymentorder.FieldRefundAttemptID)
 	return u
 }
 
@@ -1938,6 +2016,27 @@ func (u *PaymentOrderUpsertOne) UpdateBalanceStatus() *PaymentOrderUpsertOne {
 	})
 }
 
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (u *PaymentOrderUpsertOne) SetWalletRecoveryDeadline(v time.Time) *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetWalletRecoveryDeadline(v)
+	})
+}
+
+// UpdateWalletRecoveryDeadline sets the "wallet_recovery_deadline" field to the value that was provided on create.
+func (u *PaymentOrderUpsertOne) UpdateWalletRecoveryDeadline() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateWalletRecoveryDeadline()
+	})
+}
+
+// ClearWalletRecoveryDeadline clears the value of the "wallet_recovery_deadline" field.
+func (u *PaymentOrderUpsertOne) ClearWalletRecoveryDeadline() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.ClearWalletRecoveryDeadline()
+	})
+}
+
 // SetSettledRefundAmount sets the "settled_refund_amount" field.
 func (u *PaymentOrderUpsertOne) SetSettledRefundAmount(v float64) *PaymentOrderUpsertOne {
 	return u.Update(func(s *PaymentOrderUpsert) {
@@ -2250,6 +2349,20 @@ func (u *PaymentOrderUpsertOne) SetStatus(v string) *PaymentOrderUpsertOne {
 func (u *PaymentOrderUpsertOne) UpdateStatus() *PaymentOrderUpsertOne {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.UpdateStatus()
+	})
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (u *PaymentOrderUpsertOne) SetRefundAttemptID(v string) *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetRefundAttemptID(v)
+	})
+}
+
+// UpdateRefundAttemptID sets the "refund_attempt_id" field to the value that was provided on create.
+func (u *PaymentOrderUpsertOne) UpdateRefundAttemptID() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateRefundAttemptID()
 	})
 }
 
@@ -2947,6 +3060,27 @@ func (u *PaymentOrderUpsertBulk) UpdateBalanceStatus() *PaymentOrderUpsertBulk {
 	})
 }
 
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (u *PaymentOrderUpsertBulk) SetWalletRecoveryDeadline(v time.Time) *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetWalletRecoveryDeadline(v)
+	})
+}
+
+// UpdateWalletRecoveryDeadline sets the "wallet_recovery_deadline" field to the value that was provided on create.
+func (u *PaymentOrderUpsertBulk) UpdateWalletRecoveryDeadline() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateWalletRecoveryDeadline()
+	})
+}
+
+// ClearWalletRecoveryDeadline clears the value of the "wallet_recovery_deadline" field.
+func (u *PaymentOrderUpsertBulk) ClearWalletRecoveryDeadline() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.ClearWalletRecoveryDeadline()
+	})
+}
+
 // SetSettledRefundAmount sets the "settled_refund_amount" field.
 func (u *PaymentOrderUpsertBulk) SetSettledRefundAmount(v float64) *PaymentOrderUpsertBulk {
 	return u.Update(func(s *PaymentOrderUpsert) {
@@ -3259,6 +3393,20 @@ func (u *PaymentOrderUpsertBulk) SetStatus(v string) *PaymentOrderUpsertBulk {
 func (u *PaymentOrderUpsertBulk) UpdateStatus() *PaymentOrderUpsertBulk {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.UpdateStatus()
+	})
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (u *PaymentOrderUpsertBulk) SetRefundAttemptID(v string) *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetRefundAttemptID(v)
+	})
+}
+
+// UpdateRefundAttemptID sets the "refund_attempt_id" field to the value that was provided on create.
+func (u *PaymentOrderUpsertBulk) UpdateRefundAttemptID() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateRefundAttemptID()
 	})
 }
 

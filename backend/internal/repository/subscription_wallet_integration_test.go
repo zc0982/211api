@@ -197,7 +197,7 @@ func TestSubscriptionWalletBatchImageFundingAndSettlement(t *testing.T) {
 
 func TestSubscriptionWalletRechargeRefundRetiresPrincipal(t *testing.T) {
 	ctx := context.Background()
-	client, pay, _, _, _ := newWalletPaymentTest(t)
+	client, pay, _, _, plan := newWalletPaymentTest(t)
 	u := mustCreateUser(t, client, &service.User{Balance: 20})
 	order := createWalletRechargeTestOrder(t, client, u, 50, 0, service.OrderStatusPaid)
 	require.NoError(t, pay.ExecuteBalanceFulfillment(ctx, order.ID))
@@ -211,6 +211,30 @@ func TestSubscriptionWalletRechargeRefundRetiresPrincipal(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Success)
 	assertCheckoutWallet(t, pay, u.ID, 20, 0)
+
+	t.Run("spent principal cannot return after the cash refund", func(t *testing.T) {
+		u := mustCreateUser(t, client, &service.User{Balance: 30})
+		order := createWalletRechargeTestOrder(t, client, u, 20, 0, service.OrderStatusPaid)
+		require.NoError(t, pay.ExecuteBalanceFulfillment(ctx, order.ID))
+		order, err := client.PaymentOrder.Get(ctx, order.ID)
+		require.NoError(t, err)
+		purchase, err := pay.CreateOrder(ctx, service.CreateOrderRequest{UserID: u.ID, OrderType: payment.OrderTypeSubscription, PaymentType: "balance", UseBalance: true, PlanID: plan.ID})
+		require.NoError(t, err)
+		assertCheckoutWallet(t, pay, u.ID, 30, 0)
+		rechargeRefund := &service.RefundPlan{OrderID: order.ID, Order: order, RefundAmount: 20, Force: true}
+		_, err = pay.ExecuteRefund(ctx, rechargeRefund)
+		require.ErrorIs(t, err, service.ErrRechargeRefundWalletHeld)
+		assertCheckoutWallet(t, pay, u.ID, 30, 0)
+
+		undoPurchase, _, err := pay.PrepareRefund(ctx, purchase.OrderID, 20, "refund purchased plan first", false, false)
+		require.NoError(t, err)
+		_, err = pay.ExecuteRefund(ctx, undoPurchase)
+		require.NoError(t, err)
+		assertCheckoutWallet(t, pay, u.ID, 50, 20)
+		_, err = pay.ExecuteRefund(ctx, rechargeRefund)
+		require.NoError(t, err)
+		assertCheckoutWallet(t, pay, u.ID, 50, 0)
+	})
 }
 
 func TestSubscriptionWalletMixedCancellationRecoveryAndRefund(t *testing.T) {
@@ -361,4 +385,46 @@ func TestSubscriptionWalletMigrationPreservesLegacyBalancesAndNewPrincipal(t *te
 	require.NoError(t, err)
 	require.NoError(t, tx.QueryRowContext(ctx, "SELECT balance, total_recharged, recharged_balance FROM users WHERE id = 2").Scan(&total, &recharged, &eligible))
 	require.Equal(t, [3]float64{15, 25, 5}, [3]float64{total, recharged, eligible})
+}
+
+func TestSubscriptionWalletPrecisionAndRecoveryDeadlineMigration(t *testing.T) {
+	ctx := context.Background()
+	tx, err := integrationDB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `
+		CREATE TEMP TABLE payment_orders (
+			id BIGINT PRIMARY KEY, pay_amount DECIMAL(20,2), balance_status TEXT,
+			status TEXT, paid_at TIMESTAMPTZ, expires_at TIMESTAMPTZ
+		);
+		CREATE TEMP TABLE payment_audit_logs (order_id TEXT, action TEXT, created_at TIMESTAMPTZ);
+		INSERT INTO payment_orders VALUES
+		  (1, 20, 'RELEASED', 'EXPIRED', NULL, '2025-01-01T00:00:00Z'),
+		  (2, 20.50, 'RELEASED', 'CANCELLED', NULL, '2025-01-01T00:00:00Z'),
+		  (3, 20.50, 'RELEASED', 'CANCELLED', NULL, '2025-01-01T00:00:00Z');
+		INSERT INTO payment_audit_logs VALUES ('2', 'ORDER_CANCELLED', '2025-01-01T00:02:00Z');
+	`)
+	require.NoError(t, err)
+	migration, err := migrations.FS.ReadFile("255_add_payment_refund_attempt_identity.sql")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(migration))
+	require.NoError(t, err)
+	var payAmount float64
+	var deadline time.Time
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT pay_amount, wallet_recovery_deadline FROM payment_orders WHERE id=1").Scan(&payAmount, &deadline))
+	require.Equal(t, 20.0, payAmount, "old whole-unit JPY amount")
+	require.True(t, deadline.Equal(time.Date(2025, 1, 1, 0, 5, 0, 0, time.UTC)))
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT pay_amount, wallet_recovery_deadline FROM payment_orders WHERE id=2").Scan(&payAmount, &deadline))
+	require.Equal(t, 20.5, payAmount, "old CNY amount")
+	require.True(t, deadline.Equal(time.Date(2025, 1, 1, 0, 7, 0, 0, time.UTC)))
+	var unknown bool
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT wallet_recovery_deadline IS NULL FROM payment_orders WHERE id=3").Scan(&unknown))
+	require.True(t, unknown)
+	_, err = tx.ExecContext(ctx, "UPDATE payment_orders SET pay_amount=0.251, expires_at='2025-02-01T00:00:00Z' WHERE id=1")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, string(migration))
+	require.NoError(t, err)
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT pay_amount, wallet_recovery_deadline FROM payment_orders WHERE id=1").Scan(&payAmount, &deadline))
+	require.Equal(t, 0.251, payAmount)
+	require.True(t, deadline.Equal(time.Date(2025, 1, 1, 0, 5, 0, 0, time.UTC)))
 }

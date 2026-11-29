@@ -128,6 +128,7 @@ type AdminPaymentOrderResult struct {
 	BonusAmount         float64    `json:"bonus_amount"`
 	BalanceAmount       float64    `json:"balance_amount"`
 	BalanceStatus       string     `json:"balance_status"`
+	RefundAttemptID     string     `json:"refund_attempt_id,omitempty"`
 	SettledRefundAmount float64    `json:"settled_refund_amount,omitempty"`
 	Currency            string     `json:"currency"`
 	RechargeCode        string     `json:"recharge_code,omitempty"`
@@ -190,6 +191,7 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		BalanceAmount:       order.BalanceAmount,
 		BalanceStatus:       order.BalanceStatus,
 		SettledRefundAmount: order.SettledRefundAmount,
+		RefundAttemptID:     order.RefundAttemptID,
 		Currency:            service.PaymentOrderCurrency(order),
 		RechargeCode:        order.RechargeCode,
 		OutTradeNo:          order.OutTradeNo,

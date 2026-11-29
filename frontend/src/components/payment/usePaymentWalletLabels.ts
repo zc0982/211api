@@ -4,9 +4,30 @@ import type { PaymentOrder } from '@/types/payment'
 export function usePaymentWalletLabels() {
   const { t } = useI18n()
 
-  function walletAmountLine(order: Pick<PaymentOrder, 'balance_amount'>): string {
+  function walletAmountLine(order: Pick<PaymentOrder, 'balance_amount' | 'balance_status' | 'settled_refund_amount'>): string {
     const amount = order.balance_amount ?? 0
-    return amount > 0 ? t('payment.wallet.amountLine', { amount: '$' + amount.toFixed(2) }) : ''
+    if (amount <= 0) return ''
+    const display = '$' + amount.toFixed(2)
+    switch (order.balance_status) {
+      case 'FROZEN':
+        return t('payment.wallet.amountFrozen', { amount: display })
+      case 'CAPTURED': {
+        const refunded = Math.min(amount, order.settled_refund_amount ?? 0)
+        if (refunded > 0) {
+          return t('payment.wallet.amountPartiallyRefunded', {
+            amount: '$' + (amount - refunded).toFixed(2),
+            refunded: '$' + refunded.toFixed(2),
+          })
+        }
+        return t('payment.wallet.amountCaptured', { amount: display })
+      }
+      case 'RELEASED':
+        return t('payment.wallet.amountReleased', { amount: display })
+      case 'REFUNDED':
+        return t('payment.wallet.amountRefunded', { amount: display })
+      default:
+        return ''
+    }
   }
 
   function walletMethodLabel(order: Pick<PaymentOrder, 'payment_type' | 'balance_amount'>, label?: string): string {

@@ -249,15 +249,16 @@ func (h *PaymentHandler) GetLimits(c *gin.Context) {
 
 // CreateOrderRequest is the request body for creating a payment order.
 type CreateOrderRequest struct {
-	Amount            float64 `json:"amount"`
-	PaymentType       string  `json:"payment_type" binding:"required"`
-	OpenID            string  `json:"openid"`
-	WechatResumeToken string  `json:"wechat_resume_token"`
-	ReturnURL         string  `json:"return_url"`
-	PaymentSource     string  `json:"payment_source"`
-	OrderType         string  `json:"order_type"`
-	PlanID            int64   `json:"plan_id"`
-	UseBalance        bool    `json:"use_balance"`
+	Amount            float64                            `json:"amount"`
+	PaymentType       string                             `json:"payment_type" binding:"required"`
+	OpenID            string                             `json:"openid"`
+	WechatResumeToken string                             `json:"wechat_resume_token"`
+	ReturnURL         string                             `json:"return_url"`
+	PaymentSource     string                             `json:"payment_source"`
+	OrderType         string                             `json:"order_type"`
+	PlanID            int64                              `json:"plan_id"`
+	UseBalance        bool                               `json:"use_balance"`
+	ExpectedQuote     *service.SubscriptionCheckoutQuote `json:"expected_quote,omitempty"`
 	// IsMobile lets the frontend declare its mobile status directly. When
 	// nil we fall back to User-Agent heuristics (which miss iPadOS / some
 	// embedded browsers that strip the "Mobile" keyword).
@@ -308,6 +309,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		OrderType:       req.OrderType,
 		PlanID:          req.PlanID,
 		UseBalance:      req.UseBalance,
+		ExpectedQuote:   req.ExpectedQuote,
 		Locale:          c.GetHeader("Accept-Language"),
 	})
 	if err != nil {

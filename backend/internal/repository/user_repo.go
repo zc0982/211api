@@ -974,6 +974,12 @@ func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, a
 // Finalization returns that amount as ordinary credit after the cash refund.
 func (r *userRepository) DeductAvailableBalanceForRechargeRefund(ctx context.Context, id int64, amount, principal float64, deduct bool) (float64, float64, error) {
 	client := clientFromContext(ctx, r.client)
+	// The next statement must see wallet orders committed by the previous
+	// holder of this user row lock. A single statement can use an older
+	// snapshot of payment_orders while its FOR UPDATE waits on users.
+	if _, err := client.User.Query().Where(dbuser.IDEQ(id)).ForUpdate().Only(ctx); err != nil {
+		return 0, 0, translatePersistenceError(err, service.ErrUserNotFound, nil)
+	}
 	rows, err := client.QueryContext(ctx, `
 		WITH locked AS (
 			SELECT id, balance, LEAST(recharged_balance, GREATEST(balance, 0)) AS available,
@@ -985,7 +991,14 @@ func (r *userRepository) DeductAvailableBalanceForRechargeRefund(ctx context.Con
 			       CASE WHEN $3 THEN LEAST($4, GREATEST(balance, 0))
 			            ELSE LEAST(available, $2) END AS amount
 			FROM locked
-			WHERE available >= $2 OR (frozen_balance = 0 AND frozen_recharged_balance = 0)
+			WHERE available >= $2 OR (
+			    frozen_balance = 0 AND frozen_recharged_balance = 0
+			    AND NOT EXISTS (
+			        SELECT 1 FROM payment_orders
+			        WHERE user_id = locked.id AND order_type = 'subscription'
+			            AND balance_status = 'CAPTURED' AND balance_amount > settled_refund_amount
+			    )
+			)
 		)
 		UPDATE users AS u
 		SET balance = u.balance - target.amount,

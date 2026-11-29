@@ -4,6 +4,8 @@ interface SubscriptionWalletQuoteInput {
   useBalance: boolean
   online: boolean
   minimum: number
+  maximum?: number
+  dailyRemaining?: number
   fractionDigits: number
   feeRate: number
   exchangeRate: number
@@ -23,10 +25,10 @@ export function quoteSubscriptionWallet(input: SubscriptionWalletQuoteInput) {
   const price = Math.round(input.price * 100)
   const available = input.useBalance ? Math.min(price, Math.round(input.deductibleBalance * 100)) : 0
   if (price > 0 && available === price) {
-    return { balanceAmount: price / 100, gatewayAmount: 0, gatewayFee: 0, walletOnly: true, minimumLimited: false }
+    return { balanceAmount: price / 100, gatewayAmount: 0, gatewayFee: 0, walletOnly: true, minimumLimited: false, available: true }
   }
   if (!input.online) {
-    return { balanceAmount: available / 100, gatewayAmount: (price - available) / 100, gatewayFee: 0, walletOnly: false, minimumLimited: false }
+    return { balanceAmount: available / 100, gatewayAmount: (price - available) / 100, gatewayFee: 0, walletOnly: false, minimumLimited: false, available: false }
   }
 
   const factor = 10n ** BigInt(input.fractionDigits)
@@ -34,6 +36,9 @@ export function quoteSubscriptionWallet(input: SubscriptionWalletQuoteInput) {
   const [feeRate, feeDivisor] = decimalRatio(input.feeRate)
   const baseDivisor = 100n * rateDivisor
   const feeDenominator = 100n * feeDivisor
+  if (!input.useBalance && input.exchangeRate === 1 && (BigInt(price) * factor) % baseDivisor !== 0n) {
+    return { balanceAmount: 0, gatewayAmount: 0, gatewayFee: 0, walletOnly: false, minimumLimited: false, available: false }
+  }
   function gatewayPay(deduction: number) {
     const product = BigInt(price - deduction) * factor * rate
     const base = (product + baseDivisor / 2n) / baseDivisor
@@ -56,5 +61,8 @@ export function quoteSubscriptionWallet(input: SubscriptionWalletQuoteInput) {
     gatewayFee: gateway.fee,
     walletOnly: false,
     minimumLimited: low < available,
+    available: gateway.amount > 0 && gateway.amount >= input.minimum &&
+      (!input.maximum || gateway.amount <= input.maximum) &&
+      (input.dailyRemaining === undefined || gateway.amount <= input.dailyRemaining),
   }
 }

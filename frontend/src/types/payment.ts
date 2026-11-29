@@ -48,6 +48,7 @@ export interface PaymentConfig {
 }
 
 export interface MethodLimit {
+  subscription_limits?: Array<{ single_min: number; single_max: number; daily_remaining?: number }>
   currency_fraction_digits?: number
   currency?: string
   display_name?: string
@@ -110,6 +111,7 @@ export interface PaymentOrder {
   balance_amount?: number
   balance_status?: 'NONE' | 'FROZEN' | 'CAPTURED' | 'RELEASED' | 'REFUNDED'
   settled_refund_amount?: number
+  refund_attempt_id?: string
   payment_type: string
   out_trade_no: string
   status: OrderStatus
@@ -193,6 +195,7 @@ export interface CreateOrderRequest {
   order_type: string
   plan_id?: number
   use_balance?: boolean
+  expected_quote?: { balance_amount: number; pay_amount: number; currency: string }
   return_url?: string
   payment_source?: string
   openid?: string

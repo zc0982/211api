@@ -734,3 +734,27 @@
   .console-redeem .fade-enter-from,
   .console-redeem .fade-leave-to { transform: none; }
 }
+
+
+@media (max-width: 767px) {
+  .console-subscribe-checkout {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+  .console-subscribe-paybar {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 30;
+    padding: 10px max(16px, env(safe-area-inset-right, 0px))
+      calc(10px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    background: #0e1830;
+    border-top: 1px solid #263450;
+  }
+  .console-subscribe-paybar .console-summary__pay {
+    min-height: 48px;
+    height: auto;
+    margin: 0;
+    padding: 8px 16px;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
+}

@@ -554,6 +554,57 @@ describe('PaymentView subscription confirmation amounts', () => {
     await mixed.get('[role="switch"]').setValue(false)
     expect(mixed.get('[data-testid="subscription-online-amount"]').text()).toBe('¥40.00')
   })
+  it('quotes remaining capacity per instance and rejects zero-deduction prices below every minimum', async () => {
+    const method = {
+      currency: 'CNY',
+      single_min: 1,
+      subscription_limits: [
+        { single_min: 1, single_max: 0, daily_remaining: 0 },
+        { single_min: 3, single_max: 0, daily_remaining: 3 },
+      ],
+    }
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: { payment_enabled: true, deductible_balance: 19, total_balance: 29 },
+      method,
+      plan: { price: 20 },
+    })
+    expect(wrapper.get('[data-testid="subscription-online-amount"]').text()).toBe('¥3.00')
+    expect(wrapper.get('[data-testid="wallet-deduction"]').text()).toBe('-$17.00')
+    expect(wrapper.get('.console-subscribe-paybar .console-summary__pay').attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+
+    const unavailable = await mountSubscriptionConfirm({
+      checkout: { payment_enabled: true, deductible_balance: 19, total_balance: 29 },
+      method: { ...method, subscription_limits: [{ single_min: 30, single_max: 0 }] },
+      plan: { price: 20 },
+    })
+    expect(unavailable.get('[data-testid="subscription-online-amount"]').text()).toBe('—')
+    expect(unavailable.get('.console-summary__pay').attributes('disabled')).toBeDefined()
+  })
+
+  it('disables fractional JPY without a wallet deduction and supports rounded mixed JPY', async () => {
+    const method = { currency: 'JPY', currency_fraction_digits: 0 }
+    const withoutPrincipal = await mountSubscriptionConfirm({
+      checkout: { deductible_balance: 0, total_balance: 60 },
+      method,
+      plan: { price: 20.50 },
+    })
+    expect(withoutPrincipal.get('[data-testid="subscription-online-amount"]').text()).toBe('—')
+    expect(withoutPrincipal.get('.console-summary__pay').attributes('disabled')).toBeDefined()
+    withoutPrincipal.unmount()
+
+    const mixed = await mountSubscriptionConfirm({
+      checkout: { deductible_balance: 10, total_balance: 60 },
+      method,
+      plan: { price: 20.50 },
+    })
+    expect(mixed.get('[data-testid="subscription-online-amount"]').text()).toBe('¥11')
+    expect(mixed.get('.console-summary__pay').attributes('disabled')).toBeUndefined()
+    await mixed.get('[role="switch"]').setValue(false)
+    expect(mixed.get('[data-testid="subscription-online-amount"]').text()).toBe('—')
+    expect(mixed.get('.console-summary__pay').attributes('disabled')).toBeDefined()
+  })
+
 })
 
 describe('PaymentView payment recovery', () => {

@@ -21,6 +21,10 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 	if err != nil {
 		return nil, fmt.Errorf("query provider instances: %w", err)
 	}
+	usage, err := payment.GetProviderInstanceDailyUsage(ctx, s.entClient, instances)
+	if err != nil {
+		return nil, err
+	}
 	typeInstances := pcGroupByPaymentType(instances)
 	typeInstances = s.pcApplyEnabledVisibleMethodInstances(ctx, typeInstances, instances)
 	resp := &MethodLimitsResponse{
@@ -35,6 +39,9 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 		ml.DisplayName = s.pcAggregateMethodDisplayName(pt, insts)
 		ml.Currency = currency
 		ml.CurrencyFractionDigits = payment.CurrencyMaxFractionDigits(currency)
+		for _, instance := range insts {
+			ml.SubscriptionLimits = append(ml.SubscriptionLimits, payment.ProviderSubscriptionChannelLimits(instance, pt, usage[fmt.Sprint(instance.ID)]))
+		}
 		resp.Methods[ml.PaymentType] = ml
 	}
 	resp.GlobalMin, resp.GlobalMax = pcComputeGlobalRange(resp.Methods)

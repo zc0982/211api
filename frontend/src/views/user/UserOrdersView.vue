@@ -250,7 +250,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ConsoleRecordList from '@/components/user/ConsoleRecordList.vue'
-import { currencySymbol } from '@/components/payment/currency'
+import { currencySymbol, formatOrderPaymentAmount } from '@/components/payment/currency'
 import { consoleOrderBadgeClass } from '@/components/payment/consoleOrderStatus'
 import '@/styles/console-data-pages.css'
 import '@/styles/console-purchase-pages.css'
@@ -287,7 +287,7 @@ const typeFilters = computed(() => [
 
 // 支付金额按订单币种（生产为人民币）；到账 / 赠送是余额，固定美元。换算以后端为准。
 const usd = currencySymbol('USD')
-const payAmountText = (order: PaymentOrder) => `${currencySymbol(order.currency)}${order.pay_amount.toFixed(2)}`
+const payAmountText = (order: PaymentOrder) => formatOrderPaymentAmount(order.pay_amount, order.currency)
 const creditedText = (order: PaymentOrder) => `${usd}${order.amount.toFixed(2)}`
 const hasBonus = (order: PaymentOrder) => (order.bonus_amount ?? 0) > 0
 const bonusText = (order: PaymentOrder) => t('payment.orders.bonusIncluded', { amount: `${usd}${(order.bonus_amount ?? 0).toFixed(2)}` })

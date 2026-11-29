@@ -70,6 +70,12 @@ func generateRandomString(n int) string {
 	return string(b)
 }
 
+type SubscriptionCheckoutQuote struct {
+	BalanceAmount float64 `json:"balance_amount"`
+	PayAmount     float64 `json:"pay_amount"`
+	Currency      string  `json:"currency"`
+}
+
 type CreateOrderRequest struct {
 	UserID          int64
 	Amount          float64
@@ -86,6 +92,7 @@ type CreateOrderRequest struct {
 	PlanID          int64
 	Locale          string
 	UseBalance      bool
+	ExpectedQuote   *SubscriptionCheckoutQuote
 	walletAvailable float64
 	walletDeduction float64
 }
@@ -138,6 +145,8 @@ type RefundPlan struct {
 	DeductionType          string
 	BalanceToDeduct        float64
 	WalletRefund           float64
+	refundAttemptID        string
+	gatewayOutcomeUnknown  bool
 	principalDeducted      float64
 	balanceToRestoreAsGift float64
 	SubDaysToDeduct        int
@@ -196,6 +205,7 @@ type TopUsersByCurrency map[string][]TopUserStat
 // --- Service ---
 
 type PaymentService struct {
+	walletClock              func() time.Time
 	providerMu               sync.Mutex
 	providersLoaded          bool
 	entClient                *dbent.Client

@@ -49,7 +49,8 @@
           </div>
           <div class="flex justify-between">
             <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
-            <span class="font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol(paidOrder) }}{{ paidOrder.pay_amount.toFixed(2) }}</span>
+            <span class="font-medium text-gray-900 dark:text-white">{{ formatOrderPaymentAmount(paidOrder.pay_amount, paidOrder.currency) }}
+            <small v-if="walletAmountLine(paidOrder)">{{ walletAmountLine(paidOrder) }}</small></span>
           </div>
         </div>
       </div>
@@ -81,7 +82,8 @@ import { paymentAPI } from '@/api/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { getPaymentPopupFeatures, isBuiltInAlipayMethod, isBuiltInWxpayMethod } from '@/components/payment/providerConfig'
 import type { PaymentOrder } from '@/types/payment'
-import { currencySymbol } from '@/components/payment/currency'
+import { usePaymentWalletLabels } from '@/components/payment/usePaymentWalletLabels'
+import { currencySymbol, formatOrderPaymentAmount } from '@/components/payment/currency'
 import QRCode from 'qrcode'
 import alipayIcon from '@/assets/icons/alipay.svg'
 import wxpayIcon from '@/assets/icons/wxpay.svg'
@@ -139,9 +141,7 @@ const scanHint = computed(() => {
   return ''
 })
 
-function paymentAmountSymbol(order: PaymentOrder): string {
-  return currencySymbol(order.currency)
-}
+const { walletAmountLine } = usePaymentWalletLabels()
 
 const countdownDisplay = computed(() => {
   const m = Math.floor(remainingSeconds.value / 60)

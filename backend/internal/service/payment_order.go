@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -59,9 +61,6 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := s.checkCancelRateLimit(ctx, req.UserID, cfg); err != nil {
-		return nil, err
-	}
 	user, err := s.userRepo.GetByID(ctx, req.UserID)
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
@@ -80,6 +79,9 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 		if req.walletAvailable >= plan.Price {
 			req.PaymentType = subscriptionWalletMethod
 			req.walletDeduction = plan.Price
+			if err := validateSubscriptionCheckoutQuote(req, "USD", 0); err != nil {
+				return nil, err
+			}
 			o, err := s.createOrderInTx(ctx, req, user, plan, cfg, plan.Price, 0, 0, 0, 0, nil)
 			if err != nil {
 				return nil, err
@@ -94,6 +96,9 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 			return nil, ErrRechargedBalanceNotEnough
 		}
 	}
+	if err := s.checkCancelRateLimit(ctx, req.UserID, cfg); err != nil {
+		return nil, err
+	}
 	feeRate := cfg.RechargeFeeRate
 	methodCurrency := payment.DefaultPaymentCurrency
 	if s.configService != nil {
@@ -102,63 +107,53 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 			return nil, err
 		}
 	}
-	orderAmount := req.Amount
-	limitAmount := req.Amount
-	bonusAmount := 0.0
+	var orderAmount, limitAmount, bonusAmount float64
+	var payAmountStr string
+	var payAmount float64
+	var sel *payment.InstanceSelection
 	if plan != nil {
 		orderAmount = plan.Price
-		limitAmount = plan.Price
-		if req.UseBalance {
-			limits, err := s.configService.GetAvailableMethodLimits(ctx)
+		quote := func(instance *payment.InstanceSelection, minimum float64) (payment.SubscriptionChannelQuote, error) {
+			currency := paymentProviderConfigCurrency(instance.ProviderKey, instance.Config)
+			return quoteSubscriptionChannel(plan.Price, req.walletAvailable, minimum, feeRate, cfg.SubscriptionUSDToCNYRate, currency)
+		}
+		sel, err = s.selectCreateOrderInstance(payment.WithSubscriptionQuote(ctx, quote), req, cfg, 0)
+		if err != nil {
+			return nil, err
+		}
+		if sel.SubscriptionQuote == nil {
+			return nil, infraerrors.TooManyRequests("NO_AVAILABLE_INSTANCE", "no_available_instance")
+		}
+		req.walletDeduction = sel.SubscriptionQuote.WalletAmount
+		limitAmount = subscriptionExternalAmount(plan.Price, req.walletDeduction)
+		payAmountStr, payAmount = sel.SubscriptionQuote.GatewayText, sel.SubscriptionQuote.GatewayAmount
+		if err := validateSubscriptionCheckoutQuote(req, paymentProviderConfigCurrency(sel.ProviderKey, sel.Config), payAmount); err != nil {
+			return nil, err
+		}
+	} else {
+		quote := quoteRechargeBonus(cfg, req.Amount, methodCurrency)
+		orderAmount, limitAmount, bonusAmount = quote.Credited, quote.PayBase, quote.Bonus
+		payAmountStr, payAmount, err = calculateCreateOrderPayAmount(limitAmount, feeRate, methodCurrency)
+		if err != nil {
+			return nil, err
+		}
+		sel, err = s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
+		if err != nil {
+			return nil, err
+		}
+		selectedCurrency := paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
+		if selectedCurrency != methodCurrency {
+			payAmountStr, payAmount, err = calculateCreateOrderPayAmount(limitAmount, feeRate, selectedCurrency)
 			if err != nil {
 				return nil, err
 			}
-			method, ok := limits.Methods[req.PaymentType]
-			if !ok {
-				return nil, infraerrors.TooManyRequests("NO_AVAILABLE_INSTANCE", "no_available_instance")
-			}
-			req.walletDeduction = maxSubscriptionWalletDeduction(plan.Price, req.walletAvailable, method.SingleMin, feeRate, cfg.SubscriptionUSDToCNYRate, methodCurrency)
-			limitAmount = subscriptionExternalAmount(plan.Price, req.walletDeduction)
 		}
-	} else if req.OrderType == payment.OrderTypeBalance {
-		// 阈值按支付金额命中。赠金模式：到账 = 基数 + 赠送；折扣模式：到账 = 基数，实付基数按折扣减少。
-		quote := quoteRechargeBonus(cfg, req.Amount, methodCurrency)
-		limitAmount = quote.PayBase
-		bonusAmount = quote.Bonus
-		orderAmount = quote.Credited
-	}
-	quoteGateway := func(currency string) (string, float64, error) {
-		if req.UseBalance {
-			return calculateWalletGatewayAmount(limitAmount, feeRate, currency, cfg.SubscriptionUSDToCNYRate)
-		}
-		return calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, currency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
-	}
-	payAmountStr, payAmount, err := quoteGateway(methodCurrency)
-	if err != nil {
-		return nil, err
-	}
-	sel, err := s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
-	if err != nil {
-		return nil, err
 	}
 	if err := s.validateSelectedCreateOrderInstance(ctx, req, sel); err != nil {
 		return nil, err
 	}
-	selectedCurrency := payment.DefaultPaymentCurrency
-	if sel != nil {
-		selectedCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
-	}
-	if selectedCurrency != methodCurrency {
-		payAmountStr, payAmount, err = quoteGateway(selectedCurrency)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if err := validateSelectedCreateOrderAmountCurrency(payAmountStr, sel); err != nil {
 		return nil, err
-	}
-	if req.UseBalance && payAmount <= 0 {
-		return nil, infraerrors.BadRequest("INVALID_AMOUNT", "the gateway amount rounds to zero")
 	}
 	oauthResp, err := s.maybeBuildWeChatOAuthRequiredResponseForSelection(ctx, req, limitAmount, payAmount, feeRate, sel)
 	if err != nil {
@@ -183,6 +178,14 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 		return nil, err
 	}
 	return resp, nil
+}
+
+func validateSubscriptionCheckoutQuote(req CreateOrderRequest, currency string, amount float64) error {
+	if q := req.ExpectedQuote; q != nil &&
+		(q.Currency != currency || q.BalanceAmount != req.walletDeduction || q.PayAmount != amount) {
+		return infraerrors.Conflict("WALLET_QUOTE_CHANGED", "subscription quote changed; refresh before confirming")
+	}
+	return nil
 }
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
@@ -225,6 +228,34 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	return plan, nil
 }
 
+// Serialize subscriptions reserving the same instance's daily capacity until
+// the PENDING order commits and is visible to the next reservation.
+func subscriptionChannelStillAvailable(ctx context.Context, client *dbent.Client, selected *payment.InstanceSelection, method string) (bool, error) {
+	id, err := strconv.ParseInt(selected.InstanceID, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	query := client.PaymentProviderInstance.Query().Where(paymentproviderinstance.IDEQ(id), paymentproviderinstance.EnabledEQ(true))
+	if client.Driver().Dialect() != dialect.SQLite {
+		query.ForUpdate()
+	}
+	instance, err := query.Only(ctx)
+	if dbent.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !instance.UpdatedAt.Equal(selected.ConfigUpdatedAt) || instance.ProviderKey != selected.ProviderKey || instance.SupportedTypes != selected.SupportedTypes {
+		return false, nil
+	}
+	usage, err := payment.GetProviderInstanceDailyUsage(ctx, client, []*dbent.PaymentProviderInstance{instance})
+	if err != nil {
+		return false, err
+	}
+	return payment.ProviderSubscriptionChannelLimits(instance, method, usage[selected.InstanceID]).Allows(selected.SubscriptionQuote.GatewayAmount), nil
+}
+
 func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount, bonusAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
@@ -233,6 +264,15 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	defer func() { _ = tx.Rollback() }()
 	pure := req.PaymentType == subscriptionWalletMethod
 	balanceStatus := walletStatusNone
+	if plan != nil && !pure {
+		ok, err := subscriptionChannelStillAvailable(ctx, tx.Client(), sel, req.PaymentType)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errWalletQuoteChanged
+		}
+	}
 	if req.UseBalance {
 		current, err := lockWalletUser(ctx, tx.Client(), req.UserID)
 		if err != nil {
@@ -479,6 +519,9 @@ func (s *PaymentService) selectCreateOrderInstance(ctx context.Context, req Crea
 	}
 	sel, err := s.loadBalancer.SelectInstance(selectCtx, "", req.PaymentType, payment.Strategy(cfg.LoadBalanceStrategy), payAmount)
 	if err != nil {
+		if infraerrors.Reason(err) == "INVALID_AMOUNT" {
+			return nil, err
+		}
 		return nil, infraerrors.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "method_not_configured").
 			WithMetadata(map[string]string{"payment_type": req.PaymentType})
 	}

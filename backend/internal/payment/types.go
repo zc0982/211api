@@ -4,8 +4,13 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrRefundRejected means the gateway declined the request or the provider
+// could establish that it never sent a refund.
+var ErrRefundRejected = errors.New("refund was not accepted")
 
 // PaymentType represents a supported payment method.
 type PaymentType = string
@@ -183,22 +188,29 @@ type PaymentNotification struct {
 
 // RefundRequest contains the parameters for requesting a refund.
 type RefundRequest struct {
-	TradeNo  string
-	OrderID  string
-	Amount   string // Refund amount formatted to 2 decimal places
-	Reason   string
-	Sequence string // Settled refund cents before this attempt, for successive partial refunds.
+	TradeNo   string
+	OrderID   string
+	Amount    string // Refund amount formatted to 2 decimal places
+	Reason    string
+	Sequence  string // Settled refund cents before this attempt, for successive partial refunds.
+	AttemptID string // Persisted local refund attempt identity.
 }
 
 // RefundQueryRequest contains identifiers needed to query a previously
 // requested refund.
 type RefundQueryRequest struct {
-	TradeNo  string
-	OrderID  string
-	RefundID string
-	Amount   string
+	TradeNo   string
+	OrderID   string
+	RefundID  string
+	Amount    string
+	AttemptID string
 	// RequestedAt 为退款进入 pending 的时间；零值表示未知。
 	RequestedAt time.Time
+}
+
+// RefundRequestIdentifier describes a lookup ID known before submitting.
+type RefundRequestIdentifier interface {
+	RefundRequestID(RefundRequest) string
 }
 
 // RefundResponse is returned after a refund request.
@@ -209,11 +221,13 @@ type RefundResponse struct {
 
 // InstanceSelection holds the selected provider instance and its decrypted config.
 type InstanceSelection struct {
-	InstanceID     string
-	ProviderKey    string // Provider key of the selected instance (e.g. "alipay", "easypay")
-	Config         map[string]string
-	SupportedTypes string // Comma-separated list of supported payment types from the instance
-	PaymentMode    string // Payment display mode: "qrcode", "redirect", "popup"
+	SubscriptionQuote *SubscriptionChannelQuote
+	ConfigUpdatedAt   time.Time
+	InstanceID        string
+	ProviderKey       string // Provider key of the selected instance (e.g. "alipay", "easypay")
+	Config            map[string]string
+	SupportedTypes    string // Comma-separated list of supported payment types from the instance
+	PaymentMode       string // Payment display mode: "qrcode", "redirect", "popup"
 }
 
 // Provider defines the interface that all payment providers must implement.

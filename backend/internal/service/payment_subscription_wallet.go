@@ -68,6 +68,16 @@ func maxSubscriptionWalletDeduction(price, available, minimum, feeRate, exchange
 	return lo.Shift(-2).InexactFloat64()
 }
 
+func quoteSubscriptionChannel(price, available, minimum, feeRate, exchangeRate float64, currency string) (payment.SubscriptionChannelQuote, error) {
+	if available <= 0 {
+		text, amount, err := calculateCreateOrderPayAmountForOrderType(price, feeRate, currency, payment.OrderTypeSubscription, exchangeRate)
+		return payment.SubscriptionChannelQuote{GatewayText: text, GatewayAmount: amount}, err
+	}
+	deduction := maxSubscriptionWalletDeduction(price, available, minimum, feeRate, exchangeRate, currency)
+	text, amount, err := calculateWalletGatewayAmount(subscriptionExternalAmount(price, deduction), feeRate, currency, exchangeRate)
+	return payment.SubscriptionChannelQuote{WalletAmount: deduction, GatewayText: text, GatewayAmount: amount}, err
+}
+
 func calculateWalletGatewayAmount(amount, feeRate float64, currency string, exchangeRate float64) (string, float64, error) {
 	base := calculateSubscriptionGatewayBaseAmount(amount, exchangeRate, currency)
 	base = decimal.NewFromFloat(base).Round(int32(payment.CurrencyMaxFractionDigits(currency))).InexactFloat64()
@@ -163,6 +173,13 @@ func (s *PaymentService) invalidatePaymentWallet(ctx context.Context, userID int
 	}
 }
 
+func (s *PaymentService) walletNow() time.Time {
+	if s.walletClock != nil {
+		return s.walletClock()
+	}
+	return time.Now()
+}
+
 // Release the hold only if the order is still pending. A concurrent paid
 // callback wins the same row lock and keeps the hold for fulfillment.
 func (s *PaymentService) closePaymentOrder(ctx context.Context, o *dbent.PaymentOrder, status string) (int, error) {
@@ -176,7 +193,7 @@ func (s *PaymentService) closePaymentOrder(ctx context.Context, o *dbent.Payment
 		SetStatus(status)
 	release := o.BalanceStatus == walletStatusFrozen
 	if release {
-		update.SetBalanceStatus(walletStatusReleased)
+		update.SetBalanceStatus(walletStatusReleased).SetWalletRecoveryDeadline(s.walletNow().Add(paymentGraceMinutes * time.Minute))
 	}
 	count, err := update.Save(ctx)
 	if err != nil || count == 0 {

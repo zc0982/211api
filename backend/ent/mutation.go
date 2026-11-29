@@ -30280,6 +30280,7 @@ type PaymentOrderMutation struct {
 	balance_amount           *float64
 	addbalance_amount        *float64
 	balance_status           *string
+	wallet_recovery_deadline *time.Time
 	settled_refund_amount    *float64
 	addsettled_refund_amount *float64
 	recharge_code            *string
@@ -30300,6 +30301,7 @@ type PaymentOrderMutation struct {
 	provider_key             *string
 	provider_snapshot        *map[string]interface{}
 	status                   *string
+	refund_attempt_id        *string
 	refund_amount            *float64
 	addrefund_amount         *float64
 	refund_reason            *string
@@ -30895,6 +30897,55 @@ func (m *PaymentOrderMutation) OldBalanceStatus(ctx context.Context) (v string, 
 // ResetBalanceStatus resets all changes to the "balance_status" field.
 func (m *PaymentOrderMutation) ResetBalanceStatus() {
 	m.balance_status = nil
+}
+
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (m *PaymentOrderMutation) SetWalletRecoveryDeadline(t time.Time) {
+	m.wallet_recovery_deadline = &t
+}
+
+// WalletRecoveryDeadline returns the value of the "wallet_recovery_deadline" field in the mutation.
+func (m *PaymentOrderMutation) WalletRecoveryDeadline() (r time.Time, exists bool) {
+	v := m.wallet_recovery_deadline
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldWalletRecoveryDeadline returns the old "wallet_recovery_deadline" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldWalletRecoveryDeadline(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldWalletRecoveryDeadline is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldWalletRecoveryDeadline requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWalletRecoveryDeadline: %w", err)
+	}
+	return oldValue.WalletRecoveryDeadline, nil
+}
+
+// ClearWalletRecoveryDeadline clears the value of the "wallet_recovery_deadline" field.
+func (m *PaymentOrderMutation) ClearWalletRecoveryDeadline() {
+	m.wallet_recovery_deadline = nil
+	m.clearedFields[paymentorder.FieldWalletRecoveryDeadline] = struct{}{}
+}
+
+// WalletRecoveryDeadlineCleared returns if the "wallet_recovery_deadline" field was cleared in this mutation.
+func (m *PaymentOrderMutation) WalletRecoveryDeadlineCleared() bool {
+	_, ok := m.clearedFields[paymentorder.FieldWalletRecoveryDeadline]
+	return ok
+}
+
+// ResetWalletRecoveryDeadline resets all changes to the "wallet_recovery_deadline" field.
+func (m *PaymentOrderMutation) ResetWalletRecoveryDeadline() {
+	m.wallet_recovery_deadline = nil
+	delete(m.clearedFields, paymentorder.FieldWalletRecoveryDeadline)
 }
 
 // SetSettledRefundAmount sets the "settled_refund_amount" field.
@@ -31671,6 +31722,42 @@ func (m *PaymentOrderMutation) OldStatus(ctx context.Context) (v string, err err
 // ResetStatus resets all changes to the "status" field.
 func (m *PaymentOrderMutation) ResetStatus() {
 	m.status = nil
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (m *PaymentOrderMutation) SetRefundAttemptID(s string) {
+	m.refund_attempt_id = &s
+}
+
+// RefundAttemptID returns the value of the "refund_attempt_id" field in the mutation.
+func (m *PaymentOrderMutation) RefundAttemptID() (r string, exists bool) {
+	v := m.refund_attempt_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefundAttemptID returns the old "refund_attempt_id" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldRefundAttemptID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefundAttemptID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefundAttemptID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefundAttemptID: %w", err)
+	}
+	return oldValue.RefundAttemptID, nil
+}
+
+// ResetRefundAttemptID resets all changes to the "refund_attempt_id" field.
+func (m *PaymentOrderMutation) ResetRefundAttemptID() {
+	m.refund_attempt_id = nil
 }
 
 // SetRefundAmount sets the "refund_amount" field.
@@ -32496,7 +32583,7 @@ func (m *PaymentOrderMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PaymentOrderMutation) Fields() []string {
-	fields := make([]string, 0, 43)
+	fields := make([]string, 0, 45)
 	if m.user != nil {
 		fields = append(fields, paymentorder.FieldUserID)
 	}
@@ -32526,6 +32613,9 @@ func (m *PaymentOrderMutation) Fields() []string {
 	}
 	if m.balance_status != nil {
 		fields = append(fields, paymentorder.FieldBalanceStatus)
+	}
+	if m.wallet_recovery_deadline != nil {
+		fields = append(fields, paymentorder.FieldWalletRecoveryDeadline)
 	}
 	if m.settled_refund_amount != nil {
 		fields = append(fields, paymentorder.FieldSettledRefundAmount)
@@ -32574,6 +32664,9 @@ func (m *PaymentOrderMutation) Fields() []string {
 	}
 	if m.status != nil {
 		fields = append(fields, paymentorder.FieldStatus)
+	}
+	if m.refund_attempt_id != nil {
+		fields = append(fields, paymentorder.FieldRefundAttemptID)
 	}
 	if m.refund_amount != nil {
 		fields = append(fields, paymentorder.FieldRefundAmount)
@@ -32654,6 +32747,8 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.BalanceAmount()
 	case paymentorder.FieldBalanceStatus:
 		return m.BalanceStatus()
+	case paymentorder.FieldWalletRecoveryDeadline:
+		return m.WalletRecoveryDeadline()
 	case paymentorder.FieldSettledRefundAmount:
 		return m.SettledRefundAmount()
 	case paymentorder.FieldRechargeCode:
@@ -32686,6 +32781,8 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.ProviderSnapshot()
 	case paymentorder.FieldStatus:
 		return m.Status()
+	case paymentorder.FieldRefundAttemptID:
+		return m.RefundAttemptID()
 	case paymentorder.FieldRefundAmount:
 		return m.RefundAmount()
 	case paymentorder.FieldRefundReason:
@@ -32749,6 +32846,8 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldBalanceAmount(ctx)
 	case paymentorder.FieldBalanceStatus:
 		return m.OldBalanceStatus(ctx)
+	case paymentorder.FieldWalletRecoveryDeadline:
+		return m.OldWalletRecoveryDeadline(ctx)
 	case paymentorder.FieldSettledRefundAmount:
 		return m.OldSettledRefundAmount(ctx)
 	case paymentorder.FieldRechargeCode:
@@ -32781,6 +32880,8 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldProviderSnapshot(ctx)
 	case paymentorder.FieldStatus:
 		return m.OldStatus(ctx)
+	case paymentorder.FieldRefundAttemptID:
+		return m.OldRefundAttemptID(ctx)
 	case paymentorder.FieldRefundAmount:
 		return m.OldRefundAmount(ctx)
 	case paymentorder.FieldRefundReason:
@@ -32894,6 +32995,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetBalanceStatus(v)
 		return nil
+	case paymentorder.FieldWalletRecoveryDeadline:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetWalletRecoveryDeadline(v)
+		return nil
 	case paymentorder.FieldSettledRefundAmount:
 		v, ok := value.(float64)
 		if !ok {
@@ -33005,6 +33113,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStatus(v)
+		return nil
+	case paymentorder.FieldRefundAttemptID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefundAttemptID(v)
 		return nil
 	case paymentorder.FieldRefundAmount:
 		v, ok := value.(float64)
@@ -33281,6 +33396,9 @@ func (m *PaymentOrderMutation) ClearedFields() []string {
 	if m.FieldCleared(paymentorder.FieldUserNotes) {
 		fields = append(fields, paymentorder.FieldUserNotes)
 	}
+	if m.FieldCleared(paymentorder.FieldWalletRecoveryDeadline) {
+		fields = append(fields, paymentorder.FieldWalletRecoveryDeadline)
+	}
 	if m.FieldCleared(paymentorder.FieldPayURL) {
 		fields = append(fields, paymentorder.FieldPayURL)
 	}
@@ -33354,6 +33472,9 @@ func (m *PaymentOrderMutation) ClearField(name string) error {
 	switch name {
 	case paymentorder.FieldUserNotes:
 		m.ClearUserNotes()
+		return nil
+	case paymentorder.FieldWalletRecoveryDeadline:
+		m.ClearWalletRecoveryDeadline()
 		return nil
 	case paymentorder.FieldPayURL:
 		m.ClearPayURL()
@@ -33450,6 +33571,9 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 	case paymentorder.FieldBalanceStatus:
 		m.ResetBalanceStatus()
 		return nil
+	case paymentorder.FieldWalletRecoveryDeadline:
+		m.ResetWalletRecoveryDeadline()
+		return nil
 	case paymentorder.FieldSettledRefundAmount:
 		m.ResetSettledRefundAmount()
 		return nil
@@ -33497,6 +33621,9 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 		return nil
 	case paymentorder.FieldStatus:
 		m.ResetStatus()
+		return nil
+	case paymentorder.FieldRefundAttemptID:
+		m.ResetRefundAttemptID()
 		return nil
 	case paymentorder.FieldRefundAmount:
 		m.ResetRefundAmount()

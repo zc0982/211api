@@ -39,6 +39,8 @@ type PaymentOrder struct {
 	BalanceAmount float64 `json:"balance_amount,omitempty"`
 	// BalanceStatus holds the value of the "balance_status" field.
 	BalanceStatus string `json:"balance_status,omitempty"`
+	// WalletRecoveryDeadline holds the value of the "wallet_recovery_deadline" field.
+	WalletRecoveryDeadline *time.Time `json:"wallet_recovery_deadline,omitempty"`
 	// SettledRefundAmount holds the value of the "settled_refund_amount" field.
 	SettledRefundAmount float64 `json:"settled_refund_amount,omitempty"`
 	// RechargeCode holds the value of the "recharge_code" field.
@@ -71,6 +73,8 @@ type PaymentOrder struct {
 	ProviderSnapshot map[string]interface{} `json:"provider_snapshot,omitempty"`
 	// Status holds the value of the "status" field.
 	Status string `json:"status,omitempty"`
+	// RefundAttemptID holds the value of the "refund_attempt_id" field.
+	RefundAttemptID string `json:"refund_attempt_id,omitempty"`
 	// RefundAmount holds the value of the "refund_amount" field.
 	RefundAmount float64 `json:"refund_amount,omitempty"`
 	// RefundReason holds the value of the "refund_reason" field.
@@ -144,9 +148,9 @@ func (*PaymentOrder) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullFloat64)
 		case paymentorder.FieldID, paymentorder.FieldUserID, paymentorder.FieldPlanID, paymentorder.FieldSubscriptionGroupID, paymentorder.FieldSubscriptionDays:
 			values[i] = new(sql.NullInt64)
-		case paymentorder.FieldUserEmail, paymentorder.FieldUserName, paymentorder.FieldUserNotes, paymentorder.FieldBalanceStatus, paymentorder.FieldRechargeCode, paymentorder.FieldOutTradeNo, paymentorder.FieldPaymentType, paymentorder.FieldPaymentTradeNo, paymentorder.FieldPayURL, paymentorder.FieldQrCode, paymentorder.FieldQrCodeImg, paymentorder.FieldOrderType, paymentorder.FieldProviderInstanceID, paymentorder.FieldProviderKey, paymentorder.FieldStatus, paymentorder.FieldRefundReason, paymentorder.FieldRefundRequestReason, paymentorder.FieldRefundRequestedBy, paymentorder.FieldFailedReason, paymentorder.FieldClientIP, paymentorder.FieldSrcHost, paymentorder.FieldSrcURL:
+		case paymentorder.FieldUserEmail, paymentorder.FieldUserName, paymentorder.FieldUserNotes, paymentorder.FieldBalanceStatus, paymentorder.FieldRechargeCode, paymentorder.FieldOutTradeNo, paymentorder.FieldPaymentType, paymentorder.FieldPaymentTradeNo, paymentorder.FieldPayURL, paymentorder.FieldQrCode, paymentorder.FieldQrCodeImg, paymentorder.FieldOrderType, paymentorder.FieldProviderInstanceID, paymentorder.FieldProviderKey, paymentorder.FieldStatus, paymentorder.FieldRefundAttemptID, paymentorder.FieldRefundReason, paymentorder.FieldRefundRequestReason, paymentorder.FieldRefundRequestedBy, paymentorder.FieldFailedReason, paymentorder.FieldClientIP, paymentorder.FieldSrcHost, paymentorder.FieldSrcURL:
 			values[i] = new(sql.NullString)
-		case paymentorder.FieldRefundAt, paymentorder.FieldRefundRequestedAt, paymentorder.FieldExpiresAt, paymentorder.FieldPaidAt, paymentorder.FieldCompletedAt, paymentorder.FieldFailedAt, paymentorder.FieldCreatedAt, paymentorder.FieldUpdatedAt:
+		case paymentorder.FieldWalletRecoveryDeadline, paymentorder.FieldRefundAt, paymentorder.FieldRefundRequestedAt, paymentorder.FieldExpiresAt, paymentorder.FieldPaidAt, paymentorder.FieldCompletedAt, paymentorder.FieldFailedAt, paymentorder.FieldCreatedAt, paymentorder.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
 		default:
 			values[i] = new(sql.UnknownType)
@@ -229,6 +233,13 @@ func (_m *PaymentOrder) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field balance_status", values[i])
 			} else if value.Valid {
 				_m.BalanceStatus = value.String
+			}
+		case paymentorder.FieldWalletRecoveryDeadline:
+			if value, ok := values[i].(*sql.NullTime); !ok {
+				return fmt.Errorf("unexpected type %T for field wallet_recovery_deadline", values[i])
+			} else if value.Valid {
+				_m.WalletRecoveryDeadline = new(time.Time)
+				*_m.WalletRecoveryDeadline = value.Time
 			}
 		case paymentorder.FieldSettledRefundAmount:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
@@ -335,6 +346,12 @@ func (_m *PaymentOrder) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field status", values[i])
 			} else if value.Valid {
 				_m.Status = value.String
+			}
+		case paymentorder.FieldRefundAttemptID:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field refund_attempt_id", values[i])
+			} else if value.Valid {
+				_m.RefundAttemptID = value.String
 			}
 		case paymentorder.FieldRefundAmount:
 			if value, ok := values[i].(*sql.NullFloat64); !ok {
@@ -521,6 +538,11 @@ func (_m *PaymentOrder) String() string {
 	builder.WriteString("balance_status=")
 	builder.WriteString(_m.BalanceStatus)
 	builder.WriteString(", ")
+	if v := _m.WalletRecoveryDeadline; v != nil {
+		builder.WriteString("wallet_recovery_deadline=")
+		builder.WriteString(v.Format(time.ANSIC))
+	}
+	builder.WriteString(", ")
 	builder.WriteString("settled_refund_amount=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SettledRefundAmount))
 	builder.WriteString(", ")
@@ -584,6 +606,9 @@ func (_m *PaymentOrder) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(_m.Status)
+	builder.WriteString(", ")
+	builder.WriteString("refund_attempt_id=")
+	builder.WriteString(_m.RefundAttemptID)
 	builder.WriteString(", ")
 	builder.WriteString("refund_amount=")
 	builder.WriteString(fmt.Sprintf("%v", _m.RefundAmount))
