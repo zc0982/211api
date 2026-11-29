@@ -39,6 +39,7 @@ const (
 	airwallexRefundStatusReceived   = "RECEIVED"
 	airwallexRefundStatusAccepted   = "ACCEPTED"
 	airwallexRefundStatusSettled    = "SETTLED"
+	airwallexRefundStatusSucceeded  = "SUCCEEDED" // pre-2025-02-14 API version
 	airwallexRefundStatusFailed     = "FAILED"
 )
 
@@ -533,7 +534,7 @@ func airwallexProviderStatus(status string) string {
 
 func airwallexRefundProviderStatus(status string) string {
 	switch strings.ToUpper(strings.TrimSpace(status)) {
-	case airwallexRefundStatusSettled:
+	case airwallexRefundStatusSettled, airwallexRefundStatusSucceeded:
 		return payment.ProviderStatusSuccess
 	case airwallexRefundStatusFailed:
 		return payment.ProviderStatusFailed

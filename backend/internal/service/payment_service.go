@@ -93,6 +93,7 @@ type CreateOrderRequest struct {
 	Locale          string
 	UseBalance      bool
 	ExpectedQuote   *SubscriptionCheckoutQuote
+	WechatResumeKey string
 	walletAvailable float64
 	walletDeduction float64
 }
@@ -135,22 +136,26 @@ type OrderListParams struct {
 }
 
 type RefundPlan struct {
-	OrderID                int64
-	Order                  *dbent.PaymentOrder
-	RefundAmount           float64
-	GatewayAmount          float64
-	Reason                 string
-	Force                  bool
-	DeductBalance          bool
-	DeductionType          string
-	BalanceToDeduct        float64
-	WalletRefund           float64
-	refundAttemptID        string
-	gatewayOutcomeUnknown  bool
-	principalDeducted      float64
-	balanceToRestoreAsGift float64
-	SubDaysToDeduct        int
-	SubscriptionID         int64
+	OrderID                    int64
+	Order                      *dbent.PaymentOrder
+	RefundAmount               float64
+	GatewayAmount              float64
+	Reason                     string
+	Force                      bool
+	DeductBalance              bool
+	DeductionType              string
+	BalanceToDeduct            float64
+	WalletRefund               float64
+	refundAttemptID            string
+	priorOrder                 *refundOrderSnapshot
+	durablePreparation         bool
+	deferSubscriptionDeduction bool
+	manualVerification         *manualRefundVerification
+	gatewayOutcomeUnknown      bool
+	principalDeducted          float64
+	balanceToRestoreAsGift     float64
+	SubDaysToDeduct            int
+	SubscriptionID             int64
 	// deductionHeld 表示扣减已在进入 REFUND_PENDING 前执行并保留，终态收敛时不再重复扣减。
 	deductionHeld bool
 }

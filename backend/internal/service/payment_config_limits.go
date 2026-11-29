@@ -16,6 +16,10 @@ import (
 // instances and returns limits for each, plus the global widest range.
 // Stripe sub-types (card, link) are aggregated under "stripe".
 func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*MethodLimitsResponse, error) {
+	return s.getAvailableMethodLimits(ctx, false)
+}
+
+func (s *PaymentConfigService) getAvailableMethodLimits(ctx context.Context, officialWxpayUnavailable bool) (*MethodLimitsResponse, error) {
 	instances, err := s.entClient.PaymentProviderInstance.Query().
 		Where(paymentproviderinstance.EnabledEQ(true)).All(ctx)
 	if err != nil {
@@ -31,6 +35,12 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 		Methods: make(map[string]MethodLimits, len(typeInstances)),
 	}
 	for pt, insts := range typeInstances {
+		if pt == payment.TypeWxpay {
+			insts = s.filterCheckoutWxpayInstances(ctx, insts, officialWxpayUnavailable)
+			if len(insts) == 0 {
+				continue
+			}
+		}
 		currency, ok := s.pcAggregateMethodCurrency(insts)
 		if !ok {
 			continue
@@ -46,6 +56,37 @@ func (s *PaymentConfigService) GetAvailableMethodLimits(ctx context.Context) (*M
 	}
 	resp.GlobalMin, resp.GlobalMax = pcComputeGlobalRange(resp.Methods)
 	return resp, nil
+}
+
+// CheckoutMethodLimits uses the same JSAPI AppID as order selection.
+func (s *PaymentService) CheckoutMethodLimits(ctx context.Context, wechatBrowser bool) (*MethodLimitsResponse, error) {
+	selection, err := s.prepareCreateOrderSelectionContext(ctx, CreateOrderRequest{
+		PaymentType: payment.TypeWxpay, IsWeChatBrowser: wechatBrowser,
+	})
+	if err != nil {
+		if infraerrors.Reason(err) != "WECHAT_PAYMENT_MP_NOT_CONFIGURED" {
+			return nil, err
+		}
+		return s.configService.getAvailableMethodLimits(ctx, true)
+	}
+	return s.configService.getAvailableMethodLimits(selection, false)
+}
+
+func (s *PaymentConfigService) filterCheckoutWxpayInstances(ctx context.Context, instances []*dbent.PaymentProviderInstance, officialUnavailable bool) []*dbent.PaymentProviderInstance {
+	filtered := make([]*dbent.PaymentProviderInstance, 0, len(instances))
+	for _, instance := range instances {
+		if instance.ProviderKey == payment.TypeWxpay {
+			if officialUnavailable {
+				continue
+			}
+			config, err := s.decryptConfig(instance.Config)
+			if err != nil || !payment.WxpayJSAPIConfigMatchesContext(ctx, config) {
+				continue
+			}
+		}
+		filtered = append(filtered, instance)
+	}
+	return filtered
 }
 
 func (s *PaymentConfigService) pcApplyEnabledVisibleMethodInstances(ctx context.Context, typeInstances map[string][]*dbent.PaymentProviderInstance, instances []*dbent.PaymentProviderInstance) map[string][]*dbent.PaymentProviderInstance {

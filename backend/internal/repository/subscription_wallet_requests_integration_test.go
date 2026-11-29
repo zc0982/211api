@@ -192,6 +192,7 @@ func TestSubscriptionWalletGatewayThreeDecimalRequestLifecycle(t *testing.T) {
 	var refunds []json.Number
 	var requestIDs []string
 	var ackLost bool
+	var queryCount atomic.Int32
 	mockGateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.URL.Path == "/api/v1/authentication/login":
@@ -225,7 +226,11 @@ func TestSubscriptionWalletGatewayThreeDecimalRequestLifecycle(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture_full","status":"SETTLED"}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds":
 			require.Equal(t, intentID, r.URL.Query().Get("payment_intent_id"))
-			_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_other_attempt","request_id":"other","status":"SETTLED"},{"id":"rfd_fixture_partial","request_id":%q,"payment_intent_id":%q,"amount":0.100,"currency":"KWD","status":"SETTLED"}],"has_more":false}`, requestIDs[0], intentID)
+			status := "SUCCEEDED"
+			if queryCount.Add(1) == 1 {
+				status = "RECEIVED"
+			}
+			_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_other_attempt","request_id":"other","status":"SETTLED"},{"id":"rfd_fixture_partial","request_id":%q,"payment_intent_id":%q,"amount":0.100,"currency":"KWD","status":%q}],"has_more":false}`, requestIDs[0], intentID, status)
 		default:
 			t.Errorf("unexpected gateway request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -287,7 +292,14 @@ func TestSubscriptionWalletGatewayThreeDecimalRequestLifecycle(t *testing.T) {
 	require.Len(t, refunds, 1)
 	result, err = pay.QueryAndFinalizeRefund(ctx, stored.ID)
 	require.NoError(t, err)
+	require.False(t, result.Success)
+	assertCheckoutWallet(t, pay, buyer.ID, 10, 0)
+	result, err = pay.QueryAndFinalizeRefund(ctx, stored.ID)
+	require.NoError(t, err)
 	require.True(t, result.Success)
+	_, err = pay.QueryAndFinalizeRefund(ctx, stored.ID)
+	require.Error(t, err)
+	require.Equal(t, int32(2), queryCount.Load())
 	stored, err = client.PaymentOrder.Get(ctx, stored.ID)
 	require.NoError(t, err)
 	require.Equal(t, 19.85, stored.SettledRefundAmount)

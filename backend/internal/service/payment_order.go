@@ -43,6 +43,11 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 	if normalized := NormalizeVisibleMethod(req.PaymentType); normalized != "" {
 		req.PaymentType = normalized
 	}
+	if req.WechatResumeKey != "" {
+		if err := s.rejectDuplicateWechatCheckout(ctx, req.WechatResumeKey); err != nil {
+			return nil, err
+		}
+	}
 	cfg, err := s.configService.GetPaymentConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get payment config: %w", err)
@@ -304,9 +309,14 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		tm = defaultOrderTimeoutMin
 	}
 	exp := time.Now().Add(time.Duration(tm) * time.Minute)
-	outTradeNo, err := s.allocateOutTradeNo(ctx, tx)
-	if err != nil {
-		return nil, err
+	var outTradeNo string
+	if req.WechatResumeKey != "" {
+		outTradeNo = wechatCheckoutOutTradeNo(req.WechatResumeKey)
+	} else {
+		outTradeNo, err = s.allocateOutTradeNo(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	providerSnapshot := buildPaymentOrderProviderSnapshot(sel, req)
 	selectedInstanceID := ""
@@ -356,6 +366,9 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	}
 	order, err := b.Save(ctx)
 	if err != nil {
+		if req.WechatResumeKey != "" && dbent.IsConstraintError(err) {
+			return nil, duplicateWechatCheckoutError()
+		}
 		return nil, fmt.Errorf("create order: %w", err)
 	}
 	code := fmt.Sprintf("PAY-%d-%d", order.ID, time.Now().UnixNano()%100000)
@@ -388,6 +401,25 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		s.dispatchPaymentFulfillmentNotification(order, "SUBSCRIPTION_SUCCESS")
 	}
 	return order, nil
+}
+
+func wechatCheckoutOutTradeNo(key string) string {
+	return "sub2_w" + key // 32 characters, the WeChat merchant order number limit.
+}
+
+func duplicateWechatCheckoutError() error {
+	return infraerrors.Conflict("WECHAT_CHECKOUT_ALREADY_CREATED", "this WeChat checkout already created an order")
+}
+
+func (s *PaymentService) rejectDuplicateWechatCheckout(ctx context.Context, key string) error {
+	exists, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(wechatCheckoutOutTradeNo(key))).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return duplicateWechatCheckoutError()
+	}
+	return nil
 }
 
 func (s *PaymentService) allocateOutTradeNo(ctx context.Context, tx *dbent.Tx) (string, error) {

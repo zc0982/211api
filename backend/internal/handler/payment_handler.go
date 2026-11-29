@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -106,7 +108,7 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	}
 
 	// Fetch limits (methods + global range)
-	limitsResp, err := h.configService.GetAvailableMethodLimits(ctx)
+	limitsResp, err := h.paymentService.CheckoutMethodLimits(ctx, isWeChatBrowser(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -278,8 +280,9 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	if strings.TrimSpace(req.WechatResumeToken) != "" {
-		claims, err := h.paymentService.ParseWeChatPaymentResumeToken(req.WechatResumeToken)
+	var resumeKey string
+	if token := strings.TrimSpace(req.WechatResumeToken); token != "" {
+		claims, err := h.paymentService.ParseWeChatPaymentResumeToken(token)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
@@ -287,6 +290,10 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		if err := applyWeChatPaymentResumeClaims(&req, claims); err != nil {
 			response.ErrorFrom(c, err)
 			return
+		}
+		if req.OrderType == payment.OrderTypeSubscription {
+			digest := sha256.Sum256([]byte(strconv.FormatInt(subject.UserID, 10) + ":" + token))
+			resumeKey = hex.EncodeToString(digest[:13])
 		}
 	}
 
@@ -310,6 +317,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		PlanID:          req.PlanID,
 		UseBalance:      req.UseBalance,
 		ExpectedQuote:   req.ExpectedQuote,
+		WechatResumeKey: resumeKey,
 		Locale:          c.GetHeader("Accept-Language"),
 	})
 	if err != nil {

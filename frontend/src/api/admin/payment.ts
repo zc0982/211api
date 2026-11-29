@@ -61,6 +61,21 @@ export interface RefundResult {
   subscription_days_deducted?: number
 }
 
+export interface RefundReconciliation {
+  order_id: number
+  order_no: string
+  trade_no: string
+  attempt_id: string
+  gateway_amount: string
+  currency: string
+}
+
+export interface RefundReconciliationRequest {
+  attempt_id: string
+  outcome: 'success' | 'failed'
+  evidence: string
+}
+
 export const adminPaymentAPI = {
   // ==================== Config ====================
 
@@ -123,6 +138,14 @@ export const adminPaymentAPI = {
   /** Query and finalize a pending refund */
   queryRefund(id: number) {
     return apiClient.post<RefundResult>(`/admin/payment/orders/${id}/refund/query`)
+  },
+
+  getRefundReconciliation(id: number) {
+    return apiClient.get<RefundReconciliation>(`/admin/payment/orders/${id}/refund/reconciliation`)
+  },
+
+  resolveRefundReconciliation(id: number, data: RefundReconciliationRequest) {
+    return apiClient.post<{ outcome: RefundReconciliationRequest['outcome'] }>(`/admin/payment/orders/${id}/refund/reconciliation`, data)
   },
 
   // ==================== Channels ====================

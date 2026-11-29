@@ -377,10 +377,7 @@ func (s *PaymentService) claimRechargeRefund(ctx context.Context, p *RefundPlan,
 		return infraerrors.Conflict("REFUND_BALANCE_CHANGED", "balance changed before the recharge deduction")
 	}
 	p.DeductionType = payment.DeductionTypeBalance
-	if err := createPaymentAuditLogTx(txCtx, tx.Client(), p.OrderID, refundAttemptAction("REFUND_HELD", p.refundAttemptID), map[string]any{
-		"balanceDeducted": p.BalanceToDeduct, "principalDeducted": p.principalDeducted,
-		"restoreAsGift": p.balanceToRestoreAsGift, "gatewayAmount": p.GatewayAmount,
-	}); err != nil {
+	if err := recordPreparedRefund(txCtx, tx.Client(), p); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -492,13 +489,9 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 		if err := s.claimRechargeRefund(ctx, p, repo); err != nil {
 			return nil, err
 		}
-		resp, err := s.gwRefund(ctx, p)
-		if err != nil {
-			return s.handleGwFail(ctx, p, err)
-		}
-		return s.finishRefund(ctx, p, resp)
+		return s.executePreparedRefund(ctx, p)
 	}
-	if p.Order.BalanceAmount > 0 {
+	if p.Order.OrderType == payment.OrderTypeSubscription {
 		return s.executeSubscriptionWalletRefund(ctx, p)
 	}
 	if err := claimRefundOrder(ctx, s.entClient, p); err != nil {
@@ -551,15 +544,10 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 
 func (s *PaymentService) executeSubscriptionWalletRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
 	if p.GatewayAmount > 0 {
-		if err := claimRefundOrder(ctx, s.entClient, p); err != nil {
+		if err := s.prepareSubscriptionRefund(ctx, p); err != nil {
 			return nil, err
 		}
-		response, err := s.gwRefund(ctx, p)
-		if err != nil {
-			s.restoreStatus(ctx, p)
-			return &RefundResult{Success: false, Warning: "gateway failed: " + psErrMsg(err)}, nil
-		}
-		return s.finishRefund(ctx, p, response)
+		return s.executePreparedRefund(ctx, p)
 	}
 
 	tx, err := s.entClient.Tx(ctx)
@@ -656,7 +644,18 @@ func (s *PaymentService) recordRefundSubmission(ctx context.Context, p *RefundPl
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.PaymentOrder.UpdateOneID(p.OrderID).Where(refundingAttempt(p)).
 		SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetForceRefund(p.Force).Save(ctx); err != nil {
+		if dbent.IsNotFound(err) {
+			return errRefundSubmissionClaimed
+		}
 		return err
+	}
+	sent, err := tx.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(p.OrderID, 10)),
+		paymentauditlog.ActionEQ(refundSubmissionAudit+p.refundAttemptID)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if sent {
+		return errRefundSubmissionClaimed
 	}
 	data, err := json.Marshal(refundAttemptDetail(p, refundID))
 	if err != nil {
@@ -717,9 +716,17 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	if o.Status == OrderStatusRefunding && o.RefundAttemptID != "" {
-		// A terminated process can leave the request in flight. Wait longer
-		// than a gateway request can run before recovering the persisted
-		// attempt. This only queries the gateway, never resubmits it.
+		submitted, err := s.refundWasSubmitted(ctx, o)
+		if err != nil {
+			return nil, err
+		}
+		if !submitted {
+			plan, err := s.preparedRefundPlan(ctx, o)
+			if err != nil {
+				return nil, err
+			}
+			return s.executePreparedRefund(ctx, plan)
+		}
 		if time.Since(o.UpdatedAt) < 2*time.Minute {
 			return &RefundResult{Warning: "refund submission is still in progress"}, nil
 		}
@@ -750,8 +757,8 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	}
 	plan := s.refundFinalizePlan(o)
 	gatewayAmount := formatGatewayRefundAmount(plan.GatewayAmount, o)
-	if o.RefundAttemptID != "" && pendingDetail.GatewayAmount != gatewayAmount {
-		return nil, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "refund audit and gateway amounts differ")
+	if err := verifyRefundAttemptAmounts(o, plan, pendingDetail); err != nil {
+		return nil, err
 	}
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := queryProvider.QueryRefund(ctx, payment.RefundQueryRequest{
@@ -826,13 +833,16 @@ func (s *PaymentService) finalizePendingRefundSuccess(ctx context.Context, p *Re
 	if err != nil {
 		return nil, err
 	}
+	if err := writeManualRefundAudit(txCtx, tx.Client(), p); err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit refund finalization: %w", err)
 	}
 	if !p.deductionHeld && p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
 		s.invalidateRefundBalanceCache(ctx, p.Order.UserID)
 	}
-	if p.Order.BalanceAmount > 0 {
+	if p.durablePreparation || p.Order.BalanceAmount > 0 {
 		s.invalidateWalletRefundCaches(ctx, p)
 	}
 	return result, nil
@@ -914,6 +924,9 @@ func (s *PaymentService) finalizeRefundFailed(ctx context.Context, p *RefundPlan
 		return &RefundResult{Success: false, Warning: warning}, nil
 	}
 
+	if p.manualVerification != nil {
+		return nil, fmt.Errorf("restore manually rejected refund: %w", returnErr)
+	}
 	// 归还失败（整个事务已回滚，订单仍为 REFUND_PENDING）：仍收敛为 REFUND_FAILED，
 	// 并同事务写入 REFUND_ROLLBACK_FAILED，使重试退款跳过扣减，避免二次扣减。
 	slog.Error("[CRITICAL] refund failed but held deduction could not be returned", "orderID", p.OrderID, "error", returnErr)
@@ -939,12 +952,13 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 	}()
 	txCtx := dbent.NewTxContext(ctx, tx)
 
-	claimed, err := tx.PaymentOrder.Update().
-		Where(pendingRefundAttempt(p)).
-		SetStatus(OrderStatusRefundFailed).
-		SetFailedAt(time.Now()).
-		SetFailedReason(psErrMsg(gErr)).
-		Save(txCtx)
+	update := tx.PaymentOrder.Update().Where(pendingRefundAttempt(p))
+	if p.manualVerification != nil {
+		p.priorOrder.restore(update.Mutation())
+	} else {
+		update.SetStatus(OrderStatusRefundFailed).SetFailedAt(time.Now()).SetFailedReason(psErrMsg(gErr))
+	}
+	claimed, err := update.Save(txCtx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund failed: %w", err)
 	}
@@ -971,6 +985,9 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 	if err := createPaymentAuditLogTx(txCtx, tx.Client(), p.OrderID, failureAction, map[string]any{"detail": psErrMsg(gErr), "attemptID": p.refundAttemptID, "refundAmount": p.RefundAmount, "gatewayRefund": p.GatewayAmount}); err != nil {
 		return nil, err
 	}
+	if err := writeManualRefundAudit(txCtx, tx.Client(), p); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit refund failure finalization: %w", err)
 	}
@@ -980,7 +997,7 @@ func (s *PaymentService) finalizeRefundFailedTx(ctx context.Context, p *RefundPl
 
 // returnHeldRefundDeduction 归还进入 REFUND_PENDING 时保留的扣减；ctx 携带事务时随事务提交或回滚。
 func (s *PaymentService) returnHeldRefundDeduction(ctx context.Context, p *RefundPlan) error {
-	if p.Order.BalanceAmount > 0 {
+	if p.Order.BalanceAmount > 0 || p.deferSubscriptionDeduction {
 		return nil
 	}
 	if p.DeductionType == payment.DeductionTypeBalance && p.BalanceToDeduct > 0 {
@@ -1033,26 +1050,33 @@ func createPaymentAuditLogTx(ctx context.Context, client *dbent.Client, oid int6
 // refundPendingAuditDetail 记录在 REFUND_PENDING 审计日志中。DeductionHeld 为 true 表示
 // 进入 pending 时扣减被保留；旧记录没有该字段，扣减已在 pending 时归还（DeductionRollbackOK）。
 type refundPendingAuditDetail struct {
-	RefundID            string  `json:"refundID"`
-	RefundAmount        float64 `json:"refundAmount"`
-	Reason              string  `json:"reason"`
-	Force               bool    `json:"force"`
-	GatewayAmount       string  `json:"gatewayAmount,omitempty"`
-	OutcomeUnknown      bool    `json:"outcomeUnknown,omitempty"`
-	DeductionRollbackOK bool    `json:"deductionRollbackOK,omitempty"`
-	DeductionHeld       bool    `json:"deductionHeld,omitempty"`
-	DeductionType       string  `json:"deductionType,omitempty"`
-	BalanceDeducted     float64 `json:"balanceDeducted"`
-	PrincipalDeducted   float64 `json:"principalDeducted,omitempty"`
-	RestoreAsGift       float64 `json:"restoreAsGift,omitempty"`
-	SubDaysDeducted     int     `json:"subDaysDeducted"`
-	SubscriptionID      int64   `json:"subscriptionID,omitempty"`
+	Origin                     *refundAttemptOrigin `json:"origin,omitempty"`
+	PriorOrder                 *refundOrderSnapshot `json:"priorOrder,omitempty"`
+	DurablePreparation         bool                 `json:"durablePreparation,omitempty"`
+	DeferSubscriptionDeduction bool                 `json:"deferSubscriptionDeduction,omitempty"`
+	RefundID                   string               `json:"refundID"`
+	RefundAmount               float64              `json:"refundAmount"`
+	Reason                     string               `json:"reason"`
+	Force                      bool                 `json:"force"`
+	GatewayAmount              string               `json:"gatewayAmount,omitempty"`
+	OutcomeUnknown             bool                 `json:"outcomeUnknown,omitempty"`
+	DeductionRollbackOK        bool                 `json:"deductionRollbackOK,omitempty"`
+	DeductionHeld              bool                 `json:"deductionHeld,omitempty"`
+	DeductionType              string               `json:"deductionType,omitempty"`
+	BalanceDeducted            float64              `json:"balanceDeducted"`
+	PrincipalDeducted          float64              `json:"principalDeducted,omitempty"`
+	RestoreAsGift              float64              `json:"restoreAsGift,omitempty"`
+	SubDaysDeducted            int                  `json:"subDaysDeducted"`
+	SubscriptionID             int64                `json:"subscriptionID,omitempty"`
 	// requestedAt 取自审计记录的创建时间，不参与序列化。
 	requestedAt time.Time
 }
 
 func (d refundPendingAuditDetail) applyTo(p *RefundPlan) {
 	p.deductionHeld = true
+	p.priorOrder = d.PriorOrder
+	p.durablePreparation = d.DurablePreparation
+	p.deferSubscriptionDeduction = d.DeferSubscriptionDeduction
 	p.DeductionType = d.DeductionType
 	if p.DeductionType == "" {
 		p.DeductionType = payment.DeductionTypeNone
@@ -1071,18 +1095,21 @@ func (s *PaymentService) recoverSubmittedRefund(ctx context.Context, order *dben
 		return nil, err
 	}
 	plan := s.refundFinalizePlan(order)
+	if err := verifyRefundAttemptAmounts(order, plan, detail); err != nil {
+		return nil, err
+	}
 	detail.applyTo(plan)
 	plan.gatewayOutcomeUnknown = true
 	if _, err := s.markRefundPending(ctx, plan, &payment.RefundResponse{
 		RefundID: detail.RefundID, Status: payment.ProviderStatusPending,
-	}); err != nil {
+	}); err != nil && !dbent.IsNotFound(err) {
 		return nil, err
 	}
 	current, err := s.entClient.PaymentOrder.Get(ctx, order.ID)
 	if err != nil {
 		return nil, err
 	}
-	if current.RefundAttemptID != order.RefundAttemptID {
+	if current.RefundAttemptID != order.RefundAttemptID || current.Status != OrderStatusRefundPending {
 		return nil, infraerrors.Conflict("CONFLICT", "refund attempt changed during recovery")
 	}
 	return current, nil
@@ -1130,8 +1157,8 @@ func (s *PaymentService) getRefundProvider(ctx context.Context, o *dbent.Payment
 }
 
 func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr error) (*RefundResult, error) {
-	if _, ok := s.userRepo.(rechargeRefundDeductor); ok && p.Order.OrderType == payment.OrderTypeBalance {
-		return s.rollbackRechargeRefundAttempt(ctx, p, gErr)
+	if p.durablePreparation {
+		return s.rollbackPreparedRefundAttempt(ctx, p, gErr)
 	}
 	if s.RollbackRefund(ctx, p, gErr) {
 		s.restoreStatus(ctx, p)
@@ -1144,7 +1171,7 @@ func (s *PaymentService) handleGwFail(ctx context.Context, p *RefundPlan, gErr e
 	return nil, infraerrors.InternalServer("REFUND_FAILED", psErrMsg(gErr))
 }
 
-func (s *PaymentService) rollbackRechargeRefundAttempt(ctx context.Context, p *RefundPlan, gErr error) (*RefundResult, error) {
+func (s *PaymentService) rollbackPreparedRefundAttempt(ctx context.Context, p *RefundPlan, gErr error) (*RefundResult, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	tx, err := s.entClient.Tx(ctx)
@@ -1152,7 +1179,9 @@ func (s *PaymentService) rollbackRechargeRefundAttempt(ctx context.Context, p *R
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := restoreRefundFields(tx.Client(), p, p.Order.Status).Save(ctx); err != nil {
+	update := tx.PaymentOrder.UpdateOneID(p.OrderID).Where(refundingAttempt(p))
+	p.priorOrder.restore(update.Mutation())
+	if _, err := update.Save(ctx); err != nil {
 		return nil, err
 	}
 	txCtx := dbent.NewTxContext(ctx, tx)
@@ -1171,7 +1200,7 @@ func (s *PaymentService) rollbackRechargeRefundAttempt(ctx context.Context, p *R
 }
 
 func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
-	if p.Order.BalanceAmount > 0 || p.balanceToRestoreAsGift > 0 {
+	if p.durablePreparation || p.Order.BalanceAmount > 0 || p.balanceToRestoreAsGift > 0 {
 		tx, err := s.entClient.Tx(ctx)
 		if err != nil {
 			return nil, err
@@ -1209,7 +1238,7 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 	now := time.Now()
 	update := client.PaymentOrder.UpdateOneID(p.OrderID).Where(refundingAttempt(p)).
 		SetStatus(fs).SetRefundAmount(cumulative).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force)
-	if p.Order.BalanceAmount > 0 {
+	if p.durablePreparation || p.Order.BalanceAmount > 0 {
 		update.SetSettledRefundAmount(cumulative)
 	}
 	if cumulative >= p.Order.BalanceAmount && p.WalletRefund > 0 {
@@ -1246,7 +1275,7 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 			return nil, ErrUserNotFound
 		}
 	}
-	if p.Order.BalanceAmount > 0 && p.DeductionType == payment.DeductionTypeSubscription &&
+	if (p.Order.BalanceAmount > 0 || p.deferSubscriptionDeduction) && p.DeductionType == payment.DeductionTypeSubscription &&
 		p.SubDaysToDeduct > 0 && p.SubscriptionID > 0 {
 		_, err := s.subscriptionSvc.extendSubscription(ctx, p.SubscriptionID, -p.SubDaysToDeduct, true)
 		switch {
@@ -1280,13 +1309,20 @@ func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Clien
 // 消费这部分余额，终态成功时只能扣到剩余余额。网关确认失败后由 finalizeRefundFailed 归还。
 // 订单状态与审计记录同事务写入，确保终态收敛时能读到保留的扣减。
 func refundAttemptDetail(p *RefundPlan, refundID string) refundPendingAuditDetail {
-	return refundPendingAuditDetail{
-		RefundID: refundID, RefundAmount: p.RefundAmount, GatewayAmount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
+	detail := refundPendingAuditDetail{
+		PriorOrder: p.priorOrder, DurablePreparation: p.durablePreparation,
+		DeferSubscriptionDeduction: p.deferSubscriptionDeduction,
+		RefundID:                   refundID, RefundAmount: p.RefundAmount, GatewayAmount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
 		Reason: p.Reason, Force: p.Force, DeductionHeld: true, DeductionType: p.DeductionType,
 		BalanceDeducted: p.BalanceToDeduct, PrincipalDeducted: p.principalDeducted,
 		RestoreAsGift: p.balanceToRestoreAsGift, SubDaysDeducted: p.SubDaysToDeduct,
 		SubscriptionID: p.SubscriptionID, OutcomeUnknown: p.gatewayOutcomeUnknown,
 	}
+	if p.durablePreparation {
+		origin := snapshotRefundOrigin(p)
+		detail.Origin = &origin
+	}
+	return detail
 }
 
 func (s *PaymentService) markRefundPending(ctx context.Context, p *RefundPlan, resp *payment.RefundResponse) (_ *RefundResult, err error) {

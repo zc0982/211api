@@ -111,6 +111,7 @@ export interface PaymentOrder {
   balance_amount?: number
   balance_status?: 'NONE' | 'FROZEN' | 'CAPTURED' | 'RELEASED' | 'REFUNDED'
   settled_refund_amount?: number
+  provider_key?: string
   refund_attempt_id?: string
   payment_type: string
   out_trade_no: string

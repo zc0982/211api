@@ -6,6 +6,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -281,6 +282,57 @@ func (h *PaymentHandler) QueryAndFinalizeRefund(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+func (h *PaymentHandler) GetRefundReconciliation(c *gin.Context) {
+	if _, ok := requireRefundReconciliationAdmin(c); !ok {
+		return
+	}
+	orderID, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	details, err := h.paymentService.GetManualRefundDetails(c.Request.Context(), orderID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, details)
+}
+
+func (h *PaymentHandler) ResolveRefundReconciliation(c *gin.Context) {
+	actor, ok := requireRefundReconciliationAdmin(c)
+	if !ok {
+		return
+	}
+	orderID, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req service.ManualRefundRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid refund reconciliation request")
+		return
+	}
+	if err := h.paymentService.ResolveManualRefund(c.Request.Context(), orderID, actor, req); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"outcome": req.Outcome})
+}
+
+func requireRefundReconciliationAdmin(c *gin.Context) (int64, bool) {
+	actor, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || actor.UserID <= 0 {
+		response.Unauthorized(c, "authentication required")
+		return 0, false
+	}
+	role, _ := middleware.GetUserRoleFromContext(c)
+	if role != service.RoleAdmin {
+		response.Forbidden(c, "administrator role required")
+		return 0, false
+	}
+	return actor.UserID, true
 }
 
 // --- Subscription Plans ---

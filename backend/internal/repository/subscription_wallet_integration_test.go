@@ -428,3 +428,38 @@ func TestSubscriptionWalletPrecisionAndRecoveryDeadlineMigration(t *testing.T) {
 	require.Equal(t, 0.251, payAmount)
 	require.True(t, deadline.Equal(time.Date(2025, 1, 1, 0, 5, 0, 0, time.UTC)))
 }
+
+func TestSubscriptionWalletUsageAndPromotionsKeepSpentPrincipalRetired(t *testing.T) {
+	ctx := context.Background()
+	client, checkout, _, users, _ := newWalletPaymentTest(t)
+	user := mustCreateUser(t, client, &service.User{})
+	recharge := createWalletRechargeTestOrder(t, client, user, 20, 0, service.OrderStatusPaid)
+	require.NoError(t, checkout.ExecuteBalanceFulfillment(ctx, recharge.ID))
+
+	promo := service.NewPromoService(NewPromoCodeRepository(client), users, nil, client, nil)
+	grant := func() {
+		code, err := promo.Create(ctx, &service.CreatePromoCodeInput{Code: uuid.NewString()[:20], BonusAmount: 10, MaxUses: 1})
+		require.NoError(t, err)
+		require.NoError(t, promo.ApplyPromoCode(ctx, user.ID, code.Code))
+	}
+	grant()
+	assertCheckoutWallet(t, checkout, user.ID, 30, 20)
+	key := mustCreateApiKey(t, client, &service.APIKey{UserID: user.ID, Key: "fixture-" + uuid.NewString(), Name: "wallet"})
+	account := mustCreateAccount(t, client, &service.Account{Name: "wallet-" + uuid.NewString(), Type: service.AccountTypeAPIKey})
+	billing := NewUsageBillingRepository(client, integrationDB)
+	for _, step := range []struct{ cost, total, eligible float64 }{{8, 22, 20}, {7, 15, 15}} {
+		applied, err := billing.Apply(ctx, &service.UsageBillingCommand{
+			UserID: user.ID, APIKeyID: key.ID, AccountID: account.ID, AccountType: service.AccountTypeAPIKey,
+			RequestID: uuid.NewString(), BalanceCost: step.cost,
+		})
+		require.NoError(t, err)
+		require.True(t, applied.Applied)
+		assertCheckoutWallet(t, checkout, user.ID, step.total, step.eligible)
+	}
+	grant()
+	assertCheckoutWallet(t, checkout, user.ID, 25, 15)
+	balanceChange, err := users.AdjustBalance(ctx, user.ID, 5)
+	require.NoError(t, err)
+	require.Equal(t, 30.0, balanceChange.New)
+	assertCheckoutWallet(t, checkout, user.ID, 30, 15)
+}

@@ -111,6 +111,8 @@ func RegisterPaymentRoutes(
 			adminOrders.POST("/:id/retry", adminPaymentHandler.RetryFulfillment)
 			adminOrders.POST("/:id/refund", adminPaymentHandler.ProcessRefund)
 			adminOrders.POST("/:id/refund/query", adminPaymentHandler.QueryAndFinalizeRefund)
+			adminOrders.GET("/:id/refund/reconciliation", adminPaymentHandler.GetRefundReconciliation)
+			adminOrders.POST("/:id/refund/reconciliation", adminPaymentHandler.ResolveRefundReconciliation)
 		}
 
 		// Subscription Plans

@@ -74,6 +74,11 @@ func wxpayJSAPIAppIDFromContext(ctx context.Context) string {
 	return strings.TrimSpace(appID)
 }
 
+func WxpayJSAPIConfigMatchesContext(ctx context.Context, config map[string]string) bool {
+	expected := wxpayJSAPIAppIDFromContext(ctx)
+	return expected == "" || resolveWxpayJSAPIAppID(config) == expected
+}
+
 // SubscriptionChannelQuote carries the amount that was checked against this
 // instance's limits. The caller must use it unchanged for order creation.
 type SubscriptionChannelQuote struct {
@@ -248,7 +253,7 @@ func (lb *DefaultLoadBalancer) queryEnabledInstances(
 					slog.Warn("skip wxpay instance with unreadable config during jsapi filtering", "instance_id", inst.ID, "error", cfgErr)
 					continue
 				}
-				if resolveWxpayJSAPIAppID(config) != expectedWxpayJSAPIAppID {
+				if !WxpayJSAPIConfigMatchesContext(ctx, config) {
 					continue
 				}
 			}
