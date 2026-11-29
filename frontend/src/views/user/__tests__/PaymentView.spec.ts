@@ -443,14 +443,13 @@ describe('PaymentView subscription confirmation amounts', () => {
 
     const text = wrapper.text()
     const convertedPrice = formatPaymentAmount(71.43, 'CNY')
-    const convertedOriginalPrice = formatPaymentAmount(92.88, 'CNY')
-
     expect(text).toContain(convertedPrice)
-    expect(text).toContain(convertedOriginalPrice)
+    expect(text).toContain('$12.99')
+    expect(text).toContain('$9.99')
     expect(text).not.toContain(formatPaymentAmount(9.99, 'CNY'))
     // 换算必须使用订阅汇率（×7.15），而不是余额倍率（÷0.14 = 71.36）
     expect(text).not.toContain(formatPaymentAmount(71.36, 'CNY'))
-    expect(wrapper.findAll('button').some(button => button.text().includes(convertedPrice))).toBe(true)
+    expect(translate).toHaveBeenCalledWith('payment.wallet.createOnlineOrder', { amount: convertedPrice })
   })
 
   it('keeps plan price when the subscription rate is not configured or payment currency is not CNY', async () => {
@@ -504,14 +503,56 @@ describe('PaymentView subscription confirmation amounts', () => {
     })
 
     const text = wrapper.text()
-    const convertedPrice = formatPaymentAmount(71.43, 'CNY')
     const fee = formatPaymentAmount(1.79, 'CNY')
     const total = formatPaymentAmount(73.22, 'CNY')
 
-    expect(text).toContain(convertedPrice)
+    expect(text).toContain('$9.99')
     expect(text).toContain(fee)
     expect(text).toContain(total)
-    expect(wrapper.findAll('button').some(button => button.text().includes(total))).toBe(true)
+    expect(wrapper.get('.console-summary__pay').text()).toBe('payment.wallet.createOnlineOrder')
+    expect(translate).toHaveBeenCalledWith('payment.wallet.createOnlineOrder', { amount: total })
+  })
+
+  it('pays in full without a gateway when verified principal covers the plan', async () => {
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: { payment_enabled: false, deductible_balance: 25, total_balance: 30 },
+      plan: { price: 20 },
+    })
+    createOrder.mockResolvedValueOnce({
+      order_id: 481, out_trade_no: 'sub2_wallet', amount: 20, pay_amount: 0,
+      balance_amount: 20, result_type: 'completed', payment_type: 'balance',
+    })
+
+    expect(wrapper.get('[role="switch"]').element).toHaveProperty('checked', true)
+    expect(wrapper.get('[data-testid="subscription-online-amount"]').text()).toBe('$0.00')
+    expect(wrapper.text()).not.toContain('payment.wallet.onlineMethods')
+    await wrapper.get('.console-summary__pay').trigger('click')
+    await flushPromises()
+    expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
+      payment_type: 'balance', order_type: 'subscription', plan_id: 7, use_balance: true,
+    }))
+    expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({ path: '/payment/result' }))
+  })
+
+  it('excludes promotional balance, requires an online method and supports turning off mixed payment', async () => {
+    const wallet = await mountSubscriptionConfirm({
+      checkout: { payment_enabled: false, deductible_balance: 0, total_balance: 60 },
+      plan: { price: 20 },
+    })
+    expect(wallet.get('[role="switch"]').attributes('disabled')).toBeDefined()
+    expect(wallet.get('.console-summary__pay').attributes('disabled')).toBeDefined()
+    expect(wallet.text()).toContain('payment.wallet.offlineInsufficient')
+    wallet.unmount()
+
+    const mixed = await mountSubscriptionConfirm({
+      checkout: { payment_enabled: true, deductible_balance: 19.80, total_balance: 40, subscription_usd_to_cny_rate: 2 },
+      method: { currency: 'CNY', single_min: 1 },
+      plan: { price: 20 },
+    })
+    expect(mixed.get('[data-testid="subscription-online-amount"]').text()).toBe('¥1.00')
+    expect(mixed.text()).toContain('payment.wallet.minimumLimited')
+    await mixed.get('[role="switch"]').setValue(false)
+    expect(mixed.get('[data-testid="subscription-online-amount"]').text()).toBe('¥40.00')
   })
 })
 

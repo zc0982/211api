@@ -942,6 +942,8 @@ func userEntityToService(u *dbent.User) *service.User {
 		Role:                       u.Role,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,
+		RechargedBalance:           u.RechargedBalance,
+		FrozenRechargedBalance:     u.FrozenRechargedBalance,
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
 		SignupSource:               u.SignupSource,

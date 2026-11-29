@@ -30,6 +30,7 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 		Where(
 			paymentorder.StatusIn(paidStatuses...),
 			paymentorder.PaidAtGTE(since),
+			paymentorder.PayAmountGT(0),
 		).
 		All(ctx)
 	if err != nil {

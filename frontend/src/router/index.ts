@@ -343,7 +343,7 @@ const routes: RouteRecordRaw[] = [
       titleKey: 'nav.buySubscription',
       descriptionKey: 'purchase.description',
       pageHeading: true,
-      requiresPayment: true
+      requiresCheckout: true
     }
   },
   {
@@ -356,7 +356,7 @@ const routes: RouteRecordRaw[] = [
       title: 'My Orders',
       titleKey: 'nav.myOrders',
       pageHeading: true,
-      requiresPayment: true
+      requiresCheckout: true
     }
   },
   {
@@ -721,7 +721,7 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: true,
       title: 'Payment Dashboard',
       titleKey: 'nav.paymentDashboard',
-      requiresPayment: true
+      requiresCheckout: true
     }
   },
   {
@@ -733,7 +733,7 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: true,
       title: 'Order Management',
       titleKey: 'nav.orderManagement',
-      requiresPayment: true
+      requiresCheckout: true
     }
   },
   {
@@ -745,7 +745,7 @@ const routes: RouteRecordRaw[] = [
       requiresAdmin: true,
       title: 'Subscription Plans',
       titleKey: 'nav.paymentPlans',
-      requiresPayment: true
+      requiresCheckout: true
     }
   },
 
@@ -942,7 +942,7 @@ router.beforeEach(async (to, _from, next) => {
   // 公共设置可能尚未加载（App.vue 的 onMounted 异步拉取晚于首次导航，且纯静态部署
   // 无 __APP_CONFIG__ 注入）。此时 cachedPublicSettings 为空会把 payment/risk_control
   // 误判为“未启用”而错误拦截，故这里先确保设置加载完成。
-  if ((to.meta.requiresPayment || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded) {
+  if ((to.meta.requiresPayment || to.meta.requiresCheckout || to.meta.requiresRiskControl || to.meta.requiresSubscription) && !appStore.publicSettingsLoaded) {
     try {
       await appStore.fetchPublicSettings()
     } catch (error) {
@@ -953,9 +953,9 @@ router.beforeEach(async (to, _from, next) => {
   // Only an explicit value from successfully loaded settings can disable a route.
   // A transient settings failure is unknown state, not a confirmed feature toggle.
   if (
-    to.meta.requiresPayment &&
     appStore.publicSettingsLoaded &&
-    appStore.cachedPublicSettings?.payment_enabled === false
+    appStore.cachedPublicSettings?.payment_enabled === false &&
+    (to.meta.requiresPayment || (to.meta.requiresCheckout && appStore.cachedPublicSettings?.subscription_enabled === false))
   ) {
     next(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
     return

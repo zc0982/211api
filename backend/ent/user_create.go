@@ -130,6 +130,34 @@ func (_c *UserCreate) SetNillableFrozenBalance(v *float64) *UserCreate {
 	return _c
 }
 
+// SetRechargedBalance sets the "recharged_balance" field.
+func (_c *UserCreate) SetRechargedBalance(v float64) *UserCreate {
+	_c.mutation.SetRechargedBalance(v)
+	return _c
+}
+
+// SetNillableRechargedBalance sets the "recharged_balance" field if the given value is not nil.
+func (_c *UserCreate) SetNillableRechargedBalance(v *float64) *UserCreate {
+	if v != nil {
+		_c.SetRechargedBalance(*v)
+	}
+	return _c
+}
+
+// SetFrozenRechargedBalance sets the "frozen_recharged_balance" field.
+func (_c *UserCreate) SetFrozenRechargedBalance(v float64) *UserCreate {
+	_c.mutation.SetFrozenRechargedBalance(v)
+	return _c
+}
+
+// SetNillableFrozenRechargedBalance sets the "frozen_recharged_balance" field if the given value is not nil.
+func (_c *UserCreate) SetNillableFrozenRechargedBalance(v *float64) *UserCreate {
+	if v != nil {
+		_c.SetFrozenRechargedBalance(*v)
+	}
+	return _c
+}
+
 // SetConcurrency sets the "concurrency" field.
 func (_c *UserCreate) SetConcurrency(v int) *UserCreate {
 	_c.mutation.SetConcurrency(v)
@@ -626,6 +654,14 @@ func (_c *UserCreate) defaults() error {
 		v := user.DefaultFrozenBalance
 		_c.mutation.SetFrozenBalance(v)
 	}
+	if _, ok := _c.mutation.RechargedBalance(); !ok {
+		v := user.DefaultRechargedBalance
+		_c.mutation.SetRechargedBalance(v)
+	}
+	if _, ok := _c.mutation.FrozenRechargedBalance(); !ok {
+		v := user.DefaultFrozenRechargedBalance
+		_c.mutation.SetFrozenRechargedBalance(v)
+	}
 	if _, ok := _c.mutation.Concurrency(); !ok {
 		v := user.DefaultConcurrency
 		_c.mutation.SetConcurrency(v)
@@ -714,6 +750,12 @@ func (_c *UserCreate) check() error {
 	}
 	if _, ok := _c.mutation.FrozenBalance(); !ok {
 		return &ValidationError{Name: "frozen_balance", err: errors.New(`ent: missing required field "User.frozen_balance"`)}
+	}
+	if _, ok := _c.mutation.RechargedBalance(); !ok {
+		return &ValidationError{Name: "recharged_balance", err: errors.New(`ent: missing required field "User.recharged_balance"`)}
+	}
+	if _, ok := _c.mutation.FrozenRechargedBalance(); !ok {
+		return &ValidationError{Name: "frozen_recharged_balance", err: errors.New(`ent: missing required field "User.frozen_recharged_balance"`)}
 	}
 	if _, ok := _c.mutation.Concurrency(); !ok {
 		return &ValidationError{Name: "concurrency", err: errors.New(`ent: missing required field "User.concurrency"`)}
@@ -824,6 +866,14 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.FrozenBalance(); ok {
 		_spec.SetField(user.FieldFrozenBalance, field.TypeFloat64, value)
 		_node.FrozenBalance = value
+	}
+	if value, ok := _c.mutation.RechargedBalance(); ok {
+		_spec.SetField(user.FieldRechargedBalance, field.TypeFloat64, value)
+		_node.RechargedBalance = value
+	}
+	if value, ok := _c.mutation.FrozenRechargedBalance(); ok {
+		_spec.SetField(user.FieldFrozenRechargedBalance, field.TypeFloat64, value)
+		_node.FrozenRechargedBalance = value
 	}
 	if value, ok := _c.mutation.Concurrency(); ok {
 		_spec.SetField(user.FieldConcurrency, field.TypeInt, value)
@@ -1259,6 +1309,42 @@ func (u *UserUpsert) AddFrozenBalance(v float64) *UserUpsert {
 	return u
 }
 
+// SetRechargedBalance sets the "recharged_balance" field.
+func (u *UserUpsert) SetRechargedBalance(v float64) *UserUpsert {
+	u.Set(user.FieldRechargedBalance, v)
+	return u
+}
+
+// UpdateRechargedBalance sets the "recharged_balance" field to the value that was provided on create.
+func (u *UserUpsert) UpdateRechargedBalance() *UserUpsert {
+	u.SetExcluded(user.FieldRechargedBalance)
+	return u
+}
+
+// AddRechargedBalance adds v to the "recharged_balance" field.
+func (u *UserUpsert) AddRechargedBalance(v float64) *UserUpsert {
+	u.Add(user.FieldRechargedBalance, v)
+	return u
+}
+
+// SetFrozenRechargedBalance sets the "frozen_recharged_balance" field.
+func (u *UserUpsert) SetFrozenRechargedBalance(v float64) *UserUpsert {
+	u.Set(user.FieldFrozenRechargedBalance, v)
+	return u
+}
+
+// UpdateFrozenRechargedBalance sets the "frozen_recharged_balance" field to the value that was provided on create.
+func (u *UserUpsert) UpdateFrozenRechargedBalance() *UserUpsert {
+	u.SetExcluded(user.FieldFrozenRechargedBalance)
+	return u
+}
+
+// AddFrozenRechargedBalance adds v to the "frozen_recharged_balance" field.
+func (u *UserUpsert) AddFrozenRechargedBalance(v float64) *UserUpsert {
+	u.Add(user.FieldFrozenRechargedBalance, v)
+	return u
+}
+
 // SetConcurrency sets the "concurrency" field.
 func (u *UserUpsert) SetConcurrency(v int) *UserUpsert {
 	u.Set(user.FieldConcurrency, v)
@@ -1678,6 +1764,48 @@ func (u *UserUpsertOne) AddFrozenBalance(v float64) *UserUpsertOne {
 func (u *UserUpsertOne) UpdateFrozenBalance() *UserUpsertOne {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateFrozenBalance()
+	})
+}
+
+// SetRechargedBalance sets the "recharged_balance" field.
+func (u *UserUpsertOne) SetRechargedBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetRechargedBalance(v)
+	})
+}
+
+// AddRechargedBalance adds v to the "recharged_balance" field.
+func (u *UserUpsertOne) AddRechargedBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.AddRechargedBalance(v)
+	})
+}
+
+// UpdateRechargedBalance sets the "recharged_balance" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateRechargedBalance() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateRechargedBalance()
+	})
+}
+
+// SetFrozenRechargedBalance sets the "frozen_recharged_balance" field.
+func (u *UserUpsertOne) SetFrozenRechargedBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.SetFrozenRechargedBalance(v)
+	})
+}
+
+// AddFrozenRechargedBalance adds v to the "frozen_recharged_balance" field.
+func (u *UserUpsertOne) AddFrozenRechargedBalance(v float64) *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.AddFrozenRechargedBalance(v)
+	})
+}
+
+// UpdateFrozenRechargedBalance sets the "frozen_recharged_balance" field to the value that was provided on create.
+func (u *UserUpsertOne) UpdateFrozenRechargedBalance() *UserUpsertOne {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateFrozenRechargedBalance()
 	})
 }
 
@@ -2309,6 +2437,48 @@ func (u *UserUpsertBulk) AddFrozenBalance(v float64) *UserUpsertBulk {
 func (u *UserUpsertBulk) UpdateFrozenBalance() *UserUpsertBulk {
 	return u.Update(func(s *UserUpsert) {
 		s.UpdateFrozenBalance()
+	})
+}
+
+// SetRechargedBalance sets the "recharged_balance" field.
+func (u *UserUpsertBulk) SetRechargedBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetRechargedBalance(v)
+	})
+}
+
+// AddRechargedBalance adds v to the "recharged_balance" field.
+func (u *UserUpsertBulk) AddRechargedBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.AddRechargedBalance(v)
+	})
+}
+
+// UpdateRechargedBalance sets the "recharged_balance" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateRechargedBalance() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateRechargedBalance()
+	})
+}
+
+// SetFrozenRechargedBalance sets the "frozen_recharged_balance" field.
+func (u *UserUpsertBulk) SetFrozenRechargedBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.SetFrozenRechargedBalance(v)
+	})
+}
+
+// AddFrozenRechargedBalance adds v to the "frozen_recharged_balance" field.
+func (u *UserUpsertBulk) AddFrozenRechargedBalance(v float64) *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.AddFrozenRechargedBalance(v)
+	})
+}
+
+// UpdateFrozenRechargedBalance sets the "frozen_recharged_balance" field to the value that was provided on create.
+func (u *UserUpsertBulk) UpdateFrozenRechargedBalance() *UserUpsertBulk {
+	return u.Update(func(s *UserUpsert) {
+		s.UpdateFrozenRechargedBalance()
 	})
 }
 

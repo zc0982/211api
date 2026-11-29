@@ -95,6 +95,16 @@ func FrozenBalance(v float64) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldFrozenBalance, v))
 }
 
+// RechargedBalance applies equality check predicate on the "recharged_balance" field. It's identical to RechargedBalanceEQ.
+func RechargedBalance(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldRechargedBalance, v))
+}
+
+// FrozenRechargedBalance applies equality check predicate on the "frozen_recharged_balance" field. It's identical to FrozenRechargedBalanceEQ.
+func FrozenRechargedBalance(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldFrozenRechargedBalance, v))
+}
+
 // Concurrency applies equality check predicate on the "concurrency" field. It's identical to ConcurrencyEQ.
 func Concurrency(v int) predicate.User {
 	return predicate.User(sql.FieldEQ(FieldConcurrency, v))
@@ -583,6 +593,86 @@ func FrozenBalanceLT(v float64) predicate.User {
 // FrozenBalanceLTE applies the LTE predicate on the "frozen_balance" field.
 func FrozenBalanceLTE(v float64) predicate.User {
 	return predicate.User(sql.FieldLTE(FieldFrozenBalance, v))
+}
+
+// RechargedBalanceEQ applies the EQ predicate on the "recharged_balance" field.
+func RechargedBalanceEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldRechargedBalance, v))
+}
+
+// RechargedBalanceNEQ applies the NEQ predicate on the "recharged_balance" field.
+func RechargedBalanceNEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldRechargedBalance, v))
+}
+
+// RechargedBalanceIn applies the In predicate on the "recharged_balance" field.
+func RechargedBalanceIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldIn(FieldRechargedBalance, vs...))
+}
+
+// RechargedBalanceNotIn applies the NotIn predicate on the "recharged_balance" field.
+func RechargedBalanceNotIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldRechargedBalance, vs...))
+}
+
+// RechargedBalanceGT applies the GT predicate on the "recharged_balance" field.
+func RechargedBalanceGT(v float64) predicate.User {
+	return predicate.User(sql.FieldGT(FieldRechargedBalance, v))
+}
+
+// RechargedBalanceGTE applies the GTE predicate on the "recharged_balance" field.
+func RechargedBalanceGTE(v float64) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldRechargedBalance, v))
+}
+
+// RechargedBalanceLT applies the LT predicate on the "recharged_balance" field.
+func RechargedBalanceLT(v float64) predicate.User {
+	return predicate.User(sql.FieldLT(FieldRechargedBalance, v))
+}
+
+// RechargedBalanceLTE applies the LTE predicate on the "recharged_balance" field.
+func RechargedBalanceLTE(v float64) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldRechargedBalance, v))
+}
+
+// FrozenRechargedBalanceEQ applies the EQ predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldEQ(FieldFrozenRechargedBalance, v))
+}
+
+// FrozenRechargedBalanceNEQ applies the NEQ predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceNEQ(v float64) predicate.User {
+	return predicate.User(sql.FieldNEQ(FieldFrozenRechargedBalance, v))
+}
+
+// FrozenRechargedBalanceIn applies the In predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldIn(FieldFrozenRechargedBalance, vs...))
+}
+
+// FrozenRechargedBalanceNotIn applies the NotIn predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceNotIn(vs ...float64) predicate.User {
+	return predicate.User(sql.FieldNotIn(FieldFrozenRechargedBalance, vs...))
+}
+
+// FrozenRechargedBalanceGT applies the GT predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceGT(v float64) predicate.User {
+	return predicate.User(sql.FieldGT(FieldFrozenRechargedBalance, v))
+}
+
+// FrozenRechargedBalanceGTE applies the GTE predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceGTE(v float64) predicate.User {
+	return predicate.User(sql.FieldGTE(FieldFrozenRechargedBalance, v))
+}
+
+// FrozenRechargedBalanceLT applies the LT predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceLT(v float64) predicate.User {
+	return predicate.User(sql.FieldLT(FieldFrozenRechargedBalance, v))
+}
+
+// FrozenRechargedBalanceLTE applies the LTE predicate on the "frozen_recharged_balance" field.
+func FrozenRechargedBalanceLTE(v float64) predicate.User {
+	return predicate.User(sql.FieldLTE(FieldFrozenRechargedBalance, v))
 }
 
 // ConcurrencyEQ applies the EQ predicate on the "concurrency" field.

@@ -95,6 +95,15 @@ func (h *PaymentHandler) GetPlans(c *gin.Context) {
 // GET /api/v1/payment/checkout-info
 func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	ctx := c.Request.Context()
+	subject, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	total, deductible, err := h.paymentService.CheckoutWallet(ctx, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 
 	// Fetch limits (methods + global range)
 	limitsResp, err := h.configService.GetAvailableMethodLimits(ctx)
@@ -141,6 +150,9 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	}
 
 	response.Success(c, checkoutInfoResponse{
+		PaymentEnabled:                cfg.Enabled,
+		DeductibleBalance:             deductible,
+		TotalBalance:                  total,
 		Methods:                       limitsResp.Methods,
 		GlobalMin:                     limitsResp.GlobalMin,
 		GlobalMax:                     limitsResp.GlobalMax,
@@ -161,6 +173,9 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 }
 
 type checkoutInfoResponse struct {
+	PaymentEnabled                bool                            `json:"payment_enabled"`
+	DeductibleBalance             float64                         `json:"deductible_balance"`
+	TotalBalance                  float64                         `json:"total_balance"`
 	Methods                       map[string]service.MethodLimits `json:"methods"`
 	GlobalMin                     float64                         `json:"global_min"`
 	GlobalMax                     float64                         `json:"global_max"`
@@ -242,6 +257,7 @@ type CreateOrderRequest struct {
 	PaymentSource     string  `json:"payment_source"`
 	OrderType         string  `json:"order_type"`
 	PlanID            int64   `json:"plan_id"`
+	UseBalance        bool    `json:"use_balance"`
 	// IsMobile lets the frontend declare its mobile status directly. When
 	// nil we fall back to User-Agent heuristics (which miss iPadOS / some
 	// embedded browsers that strip the "Mobile" keyword).
@@ -291,6 +307,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		PaymentSource:   req.PaymentSource,
 		OrderType:       req.OrderType,
 		PlanID:          req.PlanID,
+		UseBalance:      req.UseBalance,
 		Locale:          c.GetHeader("Accept-Language"),
 	})
 	if err != nil {
@@ -321,6 +338,7 @@ func applyWeChatPaymentResumeClaims(req *CreateOrderRequest, claims *service.WeC
 	}
 	req.PaymentType = paymentType
 	req.OpenID = openid
+	req.UseBalance = claims.UseBalance
 
 	if strings.TrimSpace(claims.Amount) != "" {
 		amount, err := strconv.ParseFloat(strings.TrimSpace(claims.Amount), 64)
@@ -489,6 +507,9 @@ type PublicOrderResult struct {
 	PayAmount           float64    `json:"pay_amount"`
 	FeeRate             float64    `json:"fee_rate"`
 	BonusAmount         float64    `json:"bonus_amount"`
+	BalanceAmount       float64    `json:"balance_amount"`
+	BalanceStatus       string     `json:"balance_status"`
+	SettledRefundAmount float64    `json:"settled_refund_amount,omitempty"`
 	Currency            string     `json:"currency"`
 	PaymentType         string     `json:"payment_type"`
 	OrderType           string     `json:"order_type"`
@@ -525,6 +546,9 @@ func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
 		PayAmount:           order.PayAmount,
 		FeeRate:             order.FeeRate,
 		BonusAmount:         order.BonusAmount,
+		BalanceAmount:       order.BalanceAmount,
+		BalanceStatus:       order.BalanceStatus,
+		SettledRefundAmount: order.SettledRefundAmount,
 		Currency:            service.PaymentOrderCurrency(order),
 		PaymentType:         order.PaymentType,
 		OrderType:           order.OrderType,
@@ -634,6 +658,9 @@ type PaymentOrderResult struct {
 	PayAmount           float64    `json:"pay_amount"`
 	FeeRate             float64    `json:"fee_rate"`
 	BonusAmount         float64    `json:"bonus_amount"`
+	BalanceAmount       float64    `json:"balance_amount"`
+	BalanceStatus       string     `json:"balance_status"`
+	SettledRefundAmount float64    `json:"settled_refund_amount,omitempty"`
 	Currency            string     `json:"currency"`
 	PaymentType         string     `json:"payment_type"`
 	OutTradeNo          string     `json:"out_trade_no"`
@@ -673,6 +700,9 @@ func sanitizePaymentOrderForResponse(order *dbent.PaymentOrder) *PaymentOrderRes
 		PayAmount:           order.PayAmount,
 		FeeRate:             order.FeeRate,
 		BonusAmount:         order.BonusAmount,
+		BalanceAmount:       order.BalanceAmount,
+		BalanceStatus:       order.BalanceStatus,
+		SettledRefundAmount: order.SettledRefundAmount,
 		Currency:            service.PaymentOrderCurrency(order),
 		PaymentType:         order.PaymentType,
 		OutTradeNo:          order.OutTradeNo,

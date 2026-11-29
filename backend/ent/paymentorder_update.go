@@ -175,6 +175,62 @@ func (_u *PaymentOrderUpdate) AddBonusAmount(v float64) *PaymentOrderUpdate {
 	return _u
 }
 
+// SetBalanceAmount sets the "balance_amount" field.
+func (_u *PaymentOrderUpdate) SetBalanceAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.ResetBalanceAmount()
+	_u.mutation.SetBalanceAmount(v)
+	return _u
+}
+
+// SetNillableBalanceAmount sets the "balance_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableBalanceAmount(v *float64) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetBalanceAmount(*v)
+	}
+	return _u
+}
+
+// AddBalanceAmount adds value to the "balance_amount" field.
+func (_u *PaymentOrderUpdate) AddBalanceAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.AddBalanceAmount(v)
+	return _u
+}
+
+// SetBalanceStatus sets the "balance_status" field.
+func (_u *PaymentOrderUpdate) SetBalanceStatus(v string) *PaymentOrderUpdate {
+	_u.mutation.SetBalanceStatus(v)
+	return _u
+}
+
+// SetNillableBalanceStatus sets the "balance_status" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableBalanceStatus(v *string) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetBalanceStatus(*v)
+	}
+	return _u
+}
+
+// SetSettledRefundAmount sets the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdate) SetSettledRefundAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.ResetSettledRefundAmount()
+	_u.mutation.SetSettledRefundAmount(v)
+	return _u
+}
+
+// SetNillableSettledRefundAmount sets the "settled_refund_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableSettledRefundAmount(v *float64) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetSettledRefundAmount(*v)
+	}
+	return _u
+}
+
+// AddSettledRefundAmount adds value to the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdate) AddSettledRefundAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.AddSettledRefundAmount(v)
+	return _u
+}
+
 // SetRechargeCode sets the "recharge_code" field.
 func (_u *PaymentOrderUpdate) SetRechargeCode(v string) *PaymentOrderUpdate {
 	_u.mutation.SetRechargeCode(v)
@@ -799,6 +855,11 @@ func (_u *PaymentOrderUpdate) check() error {
 			return &ValidationError{Name: "user_name", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.user_name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BalanceStatus(); ok {
+		if err := paymentorder.BalanceStatusValidator(v); err != nil {
+			return &ValidationError{Name: "balance_status", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.balance_status": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RechargeCode(); ok {
 		if err := paymentorder.RechargeCodeValidator(v); err != nil {
 			return &ValidationError{Name: "recharge_code", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.recharge_code": %w`, err)}
@@ -907,6 +968,21 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.AddedBonusAmount(); ok {
 		_spec.AddField(paymentorder.FieldBonusAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BalanceAmount(); ok {
+		_spec.SetField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBalanceAmount(); ok {
+		_spec.AddField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BalanceStatus(); ok {
+		_spec.SetField(paymentorder.FieldBalanceStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SettledRefundAmount(); ok {
+		_spec.SetField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSettledRefundAmount(); ok {
+		_spec.AddField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)
@@ -1262,6 +1338,62 @@ func (_u *PaymentOrderUpdateOne) SetNillableBonusAmount(v *float64) *PaymentOrde
 // AddBonusAmount adds value to the "bonus_amount" field.
 func (_u *PaymentOrderUpdateOne) AddBonusAmount(v float64) *PaymentOrderUpdateOne {
 	_u.mutation.AddBonusAmount(v)
+	return _u
+}
+
+// SetBalanceAmount sets the "balance_amount" field.
+func (_u *PaymentOrderUpdateOne) SetBalanceAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.ResetBalanceAmount()
+	_u.mutation.SetBalanceAmount(v)
+	return _u
+}
+
+// SetNillableBalanceAmount sets the "balance_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableBalanceAmount(v *float64) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetBalanceAmount(*v)
+	}
+	return _u
+}
+
+// AddBalanceAmount adds value to the "balance_amount" field.
+func (_u *PaymentOrderUpdateOne) AddBalanceAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.AddBalanceAmount(v)
+	return _u
+}
+
+// SetBalanceStatus sets the "balance_status" field.
+func (_u *PaymentOrderUpdateOne) SetBalanceStatus(v string) *PaymentOrderUpdateOne {
+	_u.mutation.SetBalanceStatus(v)
+	return _u
+}
+
+// SetNillableBalanceStatus sets the "balance_status" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableBalanceStatus(v *string) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetBalanceStatus(*v)
+	}
+	return _u
+}
+
+// SetSettledRefundAmount sets the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdateOne) SetSettledRefundAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.ResetSettledRefundAmount()
+	_u.mutation.SetSettledRefundAmount(v)
+	return _u
+}
+
+// SetNillableSettledRefundAmount sets the "settled_refund_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableSettledRefundAmount(v *float64) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetSettledRefundAmount(*v)
+	}
+	return _u
+}
+
+// AddSettledRefundAmount adds value to the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdateOne) AddSettledRefundAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.AddSettledRefundAmount(v)
 	return _u
 }
 
@@ -1902,6 +2034,11 @@ func (_u *PaymentOrderUpdateOne) check() error {
 			return &ValidationError{Name: "user_name", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.user_name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BalanceStatus(); ok {
+		if err := paymentorder.BalanceStatusValidator(v); err != nil {
+			return &ValidationError{Name: "balance_status", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.balance_status": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RechargeCode(); ok {
 		if err := paymentorder.RechargeCodeValidator(v); err != nil {
 			return &ValidationError{Name: "recharge_code", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.recharge_code": %w`, err)}
@@ -2027,6 +2164,21 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	}
 	if value, ok := _u.mutation.AddedBonusAmount(); ok {
 		_spec.AddField(paymentorder.FieldBonusAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BalanceAmount(); ok {
+		_spec.SetField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBalanceAmount(); ok {
+		_spec.AddField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BalanceStatus(); ok {
+		_spec.SetField(paymentorder.FieldBalanceStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.SettledRefundAmount(); ok {
+		_spec.SetField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSettledRefundAmount(); ok {
+		_spec.AddField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)

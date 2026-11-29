@@ -202,6 +202,7 @@ const form = reactive({
 // Only PARTIALLY_REFUNDED / REFUNDED have real refund amounts.
 const actuallyRefunded = computed(() => {
   if (!props.order) return 0
+  if ((props.order.balance_amount ?? 0) > 0) return props.order.settled_refund_amount ?? 0
   const s = props.order.status
   if (s === 'PARTIALLY_REFUNDED' || s === 'REFUNDED') return props.order.refund_amount || 0
   return 0
@@ -209,7 +210,10 @@ const actuallyRefunded = computed(() => {
 
 const maxRefundable = computed(() => {
   if (!props.order) return 0
-  return props.order.amount - actuallyRefunded.value
+  const order = props.order
+  const unpaidWallet = order.balance_status === 'RELEASED' || order.balance_status === 'FROZEN'
+  const total = order.amount - (unpaidWallet ? order.balance_amount ?? 0 : 0)
+  return Math.round((total - actuallyRefunded.value) * 100) / 100
 })
 
 const balanceInsufficient = computed(() => {

@@ -150,6 +150,48 @@ func (_u *UserUpdate) AddFrozenBalance(v float64) *UserUpdate {
 	return _u
 }
 
+// SetRechargedBalance sets the "recharged_balance" field.
+func (_u *UserUpdate) SetRechargedBalance(v float64) *UserUpdate {
+	_u.mutation.ResetRechargedBalance()
+	_u.mutation.SetRechargedBalance(v)
+	return _u
+}
+
+// SetNillableRechargedBalance sets the "recharged_balance" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableRechargedBalance(v *float64) *UserUpdate {
+	if v != nil {
+		_u.SetRechargedBalance(*v)
+	}
+	return _u
+}
+
+// AddRechargedBalance adds value to the "recharged_balance" field.
+func (_u *UserUpdate) AddRechargedBalance(v float64) *UserUpdate {
+	_u.mutation.AddRechargedBalance(v)
+	return _u
+}
+
+// SetFrozenRechargedBalance sets the "frozen_recharged_balance" field.
+func (_u *UserUpdate) SetFrozenRechargedBalance(v float64) *UserUpdate {
+	_u.mutation.ResetFrozenRechargedBalance()
+	_u.mutation.SetFrozenRechargedBalance(v)
+	return _u
+}
+
+// SetNillableFrozenRechargedBalance sets the "frozen_recharged_balance" field if the given value is not nil.
+func (_u *UserUpdate) SetNillableFrozenRechargedBalance(v *float64) *UserUpdate {
+	if v != nil {
+		_u.SetFrozenRechargedBalance(*v)
+	}
+	return _u
+}
+
+// AddFrozenRechargedBalance adds value to the "frozen_recharged_balance" field.
+func (_u *UserUpdate) AddFrozenRechargedBalance(v float64) *UserUpdate {
+	_u.mutation.AddFrozenRechargedBalance(v)
+	return _u
+}
+
 // SetConcurrency sets the "concurrency" field.
 func (_u *UserUpdate) SetConcurrency(v int) *UserUpdate {
 	_u.mutation.ResetConcurrency()
@@ -1038,6 +1080,18 @@ func (_u *UserUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if value, ok := _u.mutation.AddedFrozenBalance(); ok {
 		_spec.AddField(user.FieldFrozenBalance, field.TypeFloat64, value)
 	}
+	if value, ok := _u.mutation.RechargedBalance(); ok {
+		_spec.SetField(user.FieldRechargedBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedRechargedBalance(); ok {
+		_spec.AddField(user.FieldRechargedBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.FrozenRechargedBalance(); ok {
+		_spec.SetField(user.FieldFrozenRechargedBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedFrozenRechargedBalance(); ok {
+		_spec.AddField(user.FieldFrozenRechargedBalance, field.TypeFloat64, value)
+	}
 	if value, ok := _u.mutation.Concurrency(); ok {
 		_spec.SetField(user.FieldConcurrency, field.TypeInt, value)
 	}
@@ -1840,6 +1894,48 @@ func (_u *UserUpdateOne) SetNillableFrozenBalance(v *float64) *UserUpdateOne {
 // AddFrozenBalance adds value to the "frozen_balance" field.
 func (_u *UserUpdateOne) AddFrozenBalance(v float64) *UserUpdateOne {
 	_u.mutation.AddFrozenBalance(v)
+	return _u
+}
+
+// SetRechargedBalance sets the "recharged_balance" field.
+func (_u *UserUpdateOne) SetRechargedBalance(v float64) *UserUpdateOne {
+	_u.mutation.ResetRechargedBalance()
+	_u.mutation.SetRechargedBalance(v)
+	return _u
+}
+
+// SetNillableRechargedBalance sets the "recharged_balance" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableRechargedBalance(v *float64) *UserUpdateOne {
+	if v != nil {
+		_u.SetRechargedBalance(*v)
+	}
+	return _u
+}
+
+// AddRechargedBalance adds value to the "recharged_balance" field.
+func (_u *UserUpdateOne) AddRechargedBalance(v float64) *UserUpdateOne {
+	_u.mutation.AddRechargedBalance(v)
+	return _u
+}
+
+// SetFrozenRechargedBalance sets the "frozen_recharged_balance" field.
+func (_u *UserUpdateOne) SetFrozenRechargedBalance(v float64) *UserUpdateOne {
+	_u.mutation.ResetFrozenRechargedBalance()
+	_u.mutation.SetFrozenRechargedBalance(v)
+	return _u
+}
+
+// SetNillableFrozenRechargedBalance sets the "frozen_recharged_balance" field if the given value is not nil.
+func (_u *UserUpdateOne) SetNillableFrozenRechargedBalance(v *float64) *UserUpdateOne {
+	if v != nil {
+		_u.SetFrozenRechargedBalance(*v)
+	}
+	return _u
+}
+
+// AddFrozenRechargedBalance adds value to the "frozen_recharged_balance" field.
+func (_u *UserUpdateOne) AddFrozenRechargedBalance(v float64) *UserUpdateOne {
+	_u.mutation.AddFrozenRechargedBalance(v)
 	return _u
 }
 
@@ -2760,6 +2856,18 @@ func (_u *UserUpdateOne) sqlSave(ctx context.Context) (_node *User, err error) {
 	}
 	if value, ok := _u.mutation.AddedFrozenBalance(); ok {
 		_spec.AddField(user.FieldFrozenBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.RechargedBalance(); ok {
+		_spec.SetField(user.FieldRechargedBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedRechargedBalance(); ok {
+		_spec.AddField(user.FieldRechargedBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.FrozenRechargedBalance(); ok {
+		_spec.SetField(user.FieldFrozenRechargedBalance, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedFrozenRechargedBalance(); ok {
+		_spec.AddField(user.FieldFrozenRechargedBalance, field.TypeFloat64, value)
 	}
 	if value, ok := _u.mutation.Concurrency(); ok {
 		_spec.SetField(user.FieldConcurrency, field.TypeInt, value)

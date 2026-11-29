@@ -30,6 +30,12 @@ const (
 	FieldFeeRate = "fee_rate"
 	// FieldBonusAmount holds the string denoting the bonus_amount field in the database.
 	FieldBonusAmount = "bonus_amount"
+	// FieldBalanceAmount holds the string denoting the balance_amount field in the database.
+	FieldBalanceAmount = "balance_amount"
+	// FieldBalanceStatus holds the string denoting the balance_status field in the database.
+	FieldBalanceStatus = "balance_status"
+	// FieldSettledRefundAmount holds the string denoting the settled_refund_amount field in the database.
+	FieldSettledRefundAmount = "settled_refund_amount"
 	// FieldRechargeCode holds the string denoting the recharge_code field in the database.
 	FieldRechargeCode = "recharge_code"
 	// FieldOutTradeNo holds the string denoting the out_trade_no field in the database.
@@ -118,6 +124,9 @@ var Columns = []string{
 	FieldPayAmount,
 	FieldFeeRate,
 	FieldBonusAmount,
+	FieldBalanceAmount,
+	FieldBalanceStatus,
+	FieldSettledRefundAmount,
 	FieldRechargeCode,
 	FieldOutTradeNo,
 	FieldPaymentType,
@@ -171,6 +180,14 @@ var (
 	DefaultFeeRate float64
 	// DefaultBonusAmount holds the default value on creation for the "bonus_amount" field.
 	DefaultBonusAmount float64
+	// DefaultBalanceAmount holds the default value on creation for the "balance_amount" field.
+	DefaultBalanceAmount float64
+	// DefaultBalanceStatus holds the default value on creation for the "balance_status" field.
+	DefaultBalanceStatus string
+	// BalanceStatusValidator is a validator for the "balance_status" field. It is called by the builders before save.
+	BalanceStatusValidator func(string) error
+	// DefaultSettledRefundAmount holds the default value on creation for the "settled_refund_amount" field.
+	DefaultSettledRefundAmount float64
 	// RechargeCodeValidator is a validator for the "recharge_code" field. It is called by the builders before save.
 	RechargeCodeValidator func(string) error
 	// DefaultOutTradeNo holds the default value on creation for the "out_trade_no" field.
@@ -257,6 +274,21 @@ func ByFeeRate(opts ...sql.OrderTermOption) OrderOption {
 // ByBonusAmount orders the results by the bonus_amount field.
 func ByBonusAmount(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldBonusAmount, opts...).ToFunc()
+}
+
+// ByBalanceAmount orders the results by the balance_amount field.
+func ByBalanceAmount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBalanceAmount, opts...).ToFunc()
+}
+
+// ByBalanceStatus orders the results by the balance_status field.
+func ByBalanceStatus(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBalanceStatus, opts...).ToFunc()
+}
+
+// BySettledRefundAmount orders the results by the settled_refund_amount field.
+func BySettledRefundAmount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSettledRefundAmount, opts...).ToFunc()
 }
 
 // ByRechargeCode orders the results by the recharge_code field.

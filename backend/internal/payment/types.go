@@ -122,6 +122,7 @@ type CreatePaymentResultType = string
 
 const (
 	CreatePaymentResultOrderCreated  CreatePaymentResultType = "order_created"
+	CreatePaymentResultCompleted     CreatePaymentResultType = "completed"
 	CreatePaymentResultOAuthRequired CreatePaymentResultType = "oauth_required"
 	CreatePaymentResultJSAPIReady    CreatePaymentResultType = "jsapi_ready"
 )
@@ -182,10 +183,11 @@ type PaymentNotification struct {
 
 // RefundRequest contains the parameters for requesting a refund.
 type RefundRequest struct {
-	TradeNo string
-	OrderID string
-	Amount  string // Refund amount formatted to 2 decimal places
-	Reason  string
+	TradeNo  string
+	OrderID  string
+	Amount   string // Refund amount formatted to 2 decimal places
+	Reason   string
+	Sequence string // Settled refund cents before this attempt, for successive partial refunds.
 }
 
 // RefundQueryRequest contains identifiers needed to query a previously

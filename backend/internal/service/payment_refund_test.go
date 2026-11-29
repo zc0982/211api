@@ -816,6 +816,42 @@ type refundQueryProviderTestDouble struct {
 	lastQuery      payment.RefundQueryRequest
 }
 
+func TestSubscriptionWalletPendingRefundCreditsOnlyOnGatewayConfirmation(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createPendingRefundOrderWithDetailForTest(t, ctx, client, "mixed-wallet", `{"refundID":"rf_mix","deductionHeld":true,"deductionType":"none"}`)
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).
+		SetOrderType(payment.OrderTypeSubscription).SetAmount(20).SetBalanceAmount(15).
+		SetBalanceStatus(walletStatusCaptured).SetPayAmount(10).SetRefundAmount(17).Save(ctx)
+	require.NoError(t, err)
+	_, err = client.User.UpdateOneID(order.UserID).SetBalance(8).SetRechargedBalance(10).SetTotalRecharged(30).Save(ctx)
+	require.NoError(t, err)
+	fake := &refundQueryProviderTestDouble{
+		refundResponse: &payment.RefundResponse{Status: payment.ProviderStatusPending},
+	}
+	defer replacePaymentProviderFactoryForTest(t, fake)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}}
+	result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Equal(t, "4.00", fake.lastQuery.Amount)
+
+	before, err := client.User.Get(ctx, order.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 8.0, before.Balance)
+	fake.refundResponse.Status = payment.ProviderStatusSuccess
+	result, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	after, err := client.User.Get(ctx, order.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 23.0, after.Balance)
+	require.Equal(t, 23.0, after.RechargedBalance)
+	require.Equal(t, 30.0, after.TotalRecharged)
+	_, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.Error(t, err)
+}
+
 func (p *refundQueryProviderTestDouble) QueryRefund(_ context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {
 	p.lastQuery = req
 	return p.refundResponse, nil

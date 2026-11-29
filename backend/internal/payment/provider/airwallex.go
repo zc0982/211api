@@ -273,8 +273,12 @@ func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*pay
 		return nil, fmt.Errorf("airwallex auth: %w", err)
 	}
 
+	requestIDParts := []string{"refund", intentID, req.Amount}
+	if req.Sequence != "" {
+		requestIDParts = append(requestIDParts, req.Sequence)
+	}
 	payload := airwallexCreateRefundRequest{
-		RequestID:       airwallexDeterministicRequestID("refund", intentID, req.Amount),
+		RequestID:       airwallexDeterministicRequestID(requestIDParts...),
 		PaymentIntentID: intentID,
 		Amount:          newAirwallexRequestAmount(amount),
 		Reason:          strings.TrimSpace(req.Reason),

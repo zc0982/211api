@@ -27,7 +27,8 @@
         </div>
         <div>
           <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</p>
-          <p class="text-sm font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol }}{{ order.pay_amount.toFixed(2) }}</p>
+          <p class="font-mono text-sm font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol }}{{ order.pay_amount.toFixed(2) }}</p>
+          <p v-if="walletAmountLine(order)" class="font-mono text-xs text-gray-500 dark:text-gray-400">{{ walletAmountLine(order) }}</p>
         </div>
         <div v-if="(order.bonus_amount ?? 0) > 0">
           <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.bonusAmount') }}</p>
@@ -40,7 +41,7 @@
         <div>
           <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</p>
           <p class="text-sm text-gray-700 dark:text-gray-300">
-            {{ t('payment.methods.' + order.payment_type, order.payment_type) }}
+            {{ walletMethodLabel(order) }}
           </p>
         </div>
         <div>
@@ -118,6 +119,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePaymentWalletLabels } from '@/components/payment/usePaymentWalletLabels'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -126,6 +128,7 @@ import { statusBadgeClass, canRefund as canRefundStatus, formatOrderDateTime } f
 import { currencySymbol } from '@/components/payment/currency'
 
 const { t } = useI18n()
+const { walletMethodLabel, walletAmountLine } = usePaymentWalletLabels()
 
 const props = defineProps<{
   show: boolean
@@ -160,7 +163,8 @@ const emit = defineEmits<{
 }>()
 
 function canRefund(order: PaymentOrder): boolean {
-  return canRefundStatus(order.status)
+  return canRefundStatus(order.status) || (order.status === 'FAILED' && !!order.paid_at &&
+    (order.balance_status === 'RELEASED' || order.balance_status === 'FROZEN'))
 }
 
 function formatDateTime(dateStr: string): string {

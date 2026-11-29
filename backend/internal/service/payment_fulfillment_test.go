@@ -808,7 +808,7 @@ func TestPaymentRedeemDoesNotIncrementFailureLimit(t *testing.T) {
 	}}
 	svc := &RedeemService{redeemRepo: redeemRepo, cache: cache}
 
-	result, err := svc.redeemForPaymentFulfillment(ctx, 42, redeemRepo.code.Code)
+	result, err := svc.redeemForPaymentFulfillment(ctx, 42, redeemRepo.code.Code, redeemRepo.code.Value)
 
 	require.Nil(t, result)
 	require.ErrorIs(t, err, ErrRedeemCodeExpired)

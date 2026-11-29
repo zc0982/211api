@@ -200,7 +200,7 @@ const contactInfo = ref('')
 
 // Helper functions for history display
 const isBalanceType = (type: string) => {
-  return type === 'balance' || type === 'admin_balance' || type === 'affiliate_balance'
+  return type === 'balance' || type === 'admin_balance' || type === 'affiliate_balance' || type === 'subscription_balance'
 }
 
 const isSubscriptionType = (type: string) => {
@@ -214,6 +214,8 @@ const isAdminAdjustment = (type: string) => {
 const getHistoryItemTitle = (item: RedeemHistoryItem) => {
   if (item.type === 'balance') {
     return t('redeem.balanceAddedRedeem')
+  } else if (item.type === 'subscription_balance') {
+    return item.value < 0 ? t('payment.wallet.historyCharge') : t('payment.wallet.historyRefund')
   } else if (item.type === 'affiliate_balance') {
     return t('redeem.balanceAddedAffiliate')
   } else if (item.type === 'admin_balance') {
@@ -229,9 +231,10 @@ const getHistoryItemTitle = (item: RedeemHistoryItem) => {
 }
 
 // 兑换码类记录副标题显示完整兑换码；管理员调整 / 返利转入没有可用的兑换码，改显示来源（管理员备注一并显示）。
-const hasCode = (item: RedeemHistoryItem) => !isAdminAdjustment(item.type) && item.type !== 'affiliate_balance' && !!item.code
+const hasCode = (item: RedeemHistoryItem) => !isAdminAdjustment(item.type) && item.type !== 'affiliate_balance' && item.type !== 'subscription_balance' && !!item.code
 
 const historySubtitle = (item: RedeemHistoryItem) => {
+  if (item.type === 'subscription_balance') return t('payment.wallet.history')
   if (item.type === 'affiliate_balance') return t('redeem.console.affiliateSource')
   if (isAdminAdjustment(item.type)) {
     return item.notes ? `${t('redeem.adminAdjustment')} · ${item.notes}` : t('redeem.adminAdjustment')

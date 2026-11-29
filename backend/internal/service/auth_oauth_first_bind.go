@@ -78,8 +78,12 @@ ON CONFLICT (user_id, provider_type, grant_reason) DO NOTHING`,
 	}
 
 	if providerDefaults.Balance != 0 {
-		if err := client.User.UpdateOneID(userID).AddBalance(providerDefaults.Balance).Exec(ctx); err != nil {
+		credited, err := dbent.CreditWallet(ctx, client, userID, providerDefaults.Balance, 0, false)
+		if err != nil {
 			return fmt.Errorf("apply first bind balance default: %w", err)
+		}
+		if !credited {
+			return ErrUserNotFound
 		}
 	}
 	if providerDefaults.Concurrency != 0 {

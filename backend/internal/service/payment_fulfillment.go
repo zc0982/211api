@@ -181,11 +181,17 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 	grace := now.Add(-paymentGraceMinutes * time.Minute)
 	c, err := s.entClient.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
+		paymentorder.PaymentTypeNEQ(subscriptionWalletMethod),
 		paymentorder.Or(
 			paymentorder.StatusEQ(OrderStatusPending),
-			paymentorder.StatusEQ(OrderStatusCancelled),
+			paymentorder.And(paymentorder.StatusEQ(OrderStatusCancelled), paymentorder.BalanceStatusNEQ(walletStatusReleased)),
 			paymentorder.And(
 				paymentorder.StatusEQ(OrderStatusExpired),
+				paymentorder.UpdatedAtGTE(grace),
+			),
+			paymentorder.And(
+				paymentorder.StatusIn(OrderStatusCancelled, OrderStatusFailed),
+				paymentorder.BalanceStatusEQ(walletStatusReleased), paymentorder.PaidAtIsNil(),
 				paymentorder.UpdatedAtGTE(grace),
 			),
 		),
@@ -194,9 +200,24 @@ func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, trad
 		return fmt.Errorf("update to PAID: %w", err)
 	}
 	if c == 0 {
+		// The online payment is real even after the recovery window. Record
+		// it for the admin refund path while keeping the wallet released.
+		late, err := s.entClient.PaymentOrder.Update().Where(
+			paymentorder.IDEQ(o.ID), paymentorder.BalanceStatusEQ(walletStatusReleased),
+			paymentorder.StatusIn(OrderStatusCancelled, OrderStatusExpired, OrderStatusFailed),
+			paymentorder.PaidAtIsNil(), paymentorder.UpdatedAtLT(grace),
+		).SetStatus(OrderStatusFailed).SetPayAmount(paid).SetPaymentTradeNo(tradeNo).
+			SetPaidAt(now).SetFailedAt(now).SetFailedReason("payment received after wallet recovery window").Save(ctx)
+		if err != nil {
+			return err
+		}
+		if late > 0 {
+			s.writeAuditLog(ctx, o.ID, "PAYMENT_AFTER_EXPIRY", pk, map[string]any{"tradeNo": tradeNo, "paidAmount": paid})
+			return nil
+		}
 		return s.alreadyProcessed(ctx, o)
 	}
-	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired {
+	if previousStatus == OrderStatusCancelled || previousStatus == OrderStatusExpired || previousStatus == OrderStatusFailed {
 		slog.Info("order recovered from webhook payment success",
 			"orderID", o.ID,
 			"previousStatus", previousStatus,
@@ -222,7 +243,13 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentO
 	switch cur.Status {
 	case OrderStatusCompleted, OrderStatusRefunded:
 		return nil
-	case OrderStatusFailed, OrderStatusPaid, OrderStatusRecharging:
+	case OrderStatusFailed:
+		if cur.PaidAt == nil || (cur.BalanceStatus == walletStatusReleased && cur.FailedReason != nil &&
+			(*cur.FailedReason == psErrMsg(ErrRechargedBalanceNotEnough) || *cur.FailedReason == "payment received after wallet recovery window")) {
+			return nil
+		}
+		return s.executeFulfillment(ctx, o.ID)
+	case OrderStatusPaid, OrderStatusRecharging:
 		return s.executeFulfillment(ctx, o.ID)
 	case OrderStatusExpired:
 		slog.Warn("webhook payment success for expired order beyond grace period",
@@ -448,7 +475,7 @@ func (s *PaymentService) doBalance(ctx context.Context, o *dbent.PaymentOrder, l
 	case redeemActionRedeem:
 		// Code exists but unused — skip creation, proceed to redeem
 	}
-	if _, err := s.redeemService.redeemForPaymentFulfillment(ctx, o.UserID, o.RechargeCode); err != nil {
+	if _, err := s.redeemService.redeemForPaymentFulfillment(ctx, o.UserID, o.RechargeCode, paymentOrderAmountWithoutBonus(o)); err != nil {
 		return fmt.Errorf("redeem balance: %w", err)
 	}
 	if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
@@ -603,8 +630,19 @@ func (s *PaymentService) doSub(ctx context.Context, o *dbent.PaymentOrder, lease
 	if err != nil || g.Status != payment.EntityStatusActive {
 		return fmt.Errorf("group %d no longer exists or inactive", gid)
 	}
-	if err := s.ensurePaymentSubscriptionAssigned(ctx, o, gid, days); err != nil {
-		return err
+	if o.BalanceAmount > 0 {
+		if o.BalanceStatus != walletStatusCaptured {
+			if err := s.captureWalletSubscription(ctx, o, lease); err != nil {
+				return err
+			}
+		}
+		if err := s.subscriptionSvc.invalidateSubscriptionCaches(o.UserID, gid); err != nil {
+			return err
+		}
+	} else {
+		if err := s.ensurePaymentSubscriptionAssigned(ctx, o, gid, days); err != nil {
+			return err
+		}
 	}
 	if err := s.applyAffiliateRebateForOrder(ctx, o); err != nil {
 		return err
@@ -804,7 +842,7 @@ func affiliateRebateBaseAmount(o *dbent.PaymentOrder) float64 {
 		// 返利只按实充部分计算，赠送额度不参与
 		return paymentOrderAmountWithoutBonus(o)
 	case payment.OrderTypeSubscription:
-		return o.Amount
+		return subscriptionExternalAmount(o.Amount, o.BalanceAmount)
 	default:
 		return 0
 	}

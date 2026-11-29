@@ -31,6 +31,10 @@ const (
 	FieldBalance = "balance"
 	// FieldFrozenBalance holds the string denoting the frozen_balance field in the database.
 	FieldFrozenBalance = "frozen_balance"
+	// FieldRechargedBalance holds the string denoting the recharged_balance field in the database.
+	FieldRechargedBalance = "recharged_balance"
+	// FieldFrozenRechargedBalance holds the string denoting the frozen_recharged_balance field in the database.
+	FieldFrozenRechargedBalance = "frozen_recharged_balance"
 	// FieldConcurrency holds the string denoting the concurrency field in the database.
 	FieldConcurrency = "concurrency"
 	// FieldStatus holds the string denoting the status field in the database.
@@ -204,6 +208,8 @@ var Columns = []string{
 	FieldRole,
 	FieldBalance,
 	FieldFrozenBalance,
+	FieldRechargedBalance,
+	FieldFrozenRechargedBalance,
 	FieldConcurrency,
 	FieldStatus,
 	FieldUsername,
@@ -265,6 +271,10 @@ var (
 	DefaultBalance float64
 	// DefaultFrozenBalance holds the default value on creation for the "frozen_balance" field.
 	DefaultFrozenBalance float64
+	// DefaultRechargedBalance holds the default value on creation for the "recharged_balance" field.
+	DefaultRechargedBalance float64
+	// DefaultFrozenRechargedBalance holds the default value on creation for the "frozen_recharged_balance" field.
+	DefaultFrozenRechargedBalance float64
 	// DefaultConcurrency holds the default value on creation for the "concurrency" field.
 	DefaultConcurrency int
 	// DefaultStatus holds the default value on creation for the "status" field.
@@ -343,6 +353,16 @@ func ByBalance(opts ...sql.OrderTermOption) OrderOption {
 // ByFrozenBalance orders the results by the frozen_balance field.
 func ByFrozenBalance(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldFrozenBalance, opts...).ToFunc()
+}
+
+// ByRechargedBalance orders the results by the recharged_balance field.
+func ByRechargedBalance(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRechargedBalance, opts...).ToFunc()
+}
+
+// ByFrozenRechargedBalance orders the results by the frozen_recharged_balance field.
+func ByFrozenRechargedBalance(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldFrozenRechargedBalance, opts...).ToFunc()
 }
 
 // ByConcurrency orders the results by the concurrency field.

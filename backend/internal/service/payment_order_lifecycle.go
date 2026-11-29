@@ -26,6 +26,7 @@ const (
 	rateLimitModeFixed         = "fixed"
 	checkPaidResultAlreadyPaid = "already_paid"
 	checkPaidResultCancelled   = "cancelled"
+	checkPaidResultUnpaid      = "unpaid"
 
 	pendingPaymentReconcileLimit = 20
 )
@@ -123,11 +124,15 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 
 func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
-		if s.checkPaid(ctx, o) == checkPaidResultAlreadyPaid {
+		outcome := s.checkPaid(ctx, o)
+		if outcome == checkPaidResultAlreadyPaid {
 			return checkPaidResultAlreadyPaid, nil
 		}
+		if o.BalanceStatus == walletStatusFrozen && outcome != checkPaidResultUnpaid {
+			return "", infraerrors.ServiceUnavailable("PAYMENT_STATUS_UNCONFIRMED", "could not confirm that the gateway order is unpaid")
+		}
 	}
-	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending)).SetStatus(fs).Save(ctx)
+	c, err := s.closePaymentOrder(ctx, o, fs)
 	if err != nil {
 		return "", fmt.Errorf("update order status: %w", err)
 	}
@@ -137,6 +142,14 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 			auditAction = "ORDER_EXPIRED"
 		}
 		s.writeAuditLog(ctx, o.ID, auditAction, op, map[string]any{"detail": ad})
+	} else {
+		current, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
+		if err != nil {
+			return "", err
+		}
+		if current.PaidAt != nil {
+			return checkPaidResultAlreadyPaid, nil
+		}
 	}
 	return checkPaidResultCancelled, nil
 }
@@ -161,7 +174,7 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := prov.QueryOrder(ctx, queryRef)
 	finishProviderCall()
-	if err != nil {
+	if err != nil || resp == nil {
 		slog.Warn("query upstream failed", "orderID", o.ID, "error", err)
 		return ""
 	}
@@ -205,6 +218,10 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 		_ = cp.CancelPayment(ctx, queryRef)
 		finishProviderCall()
+	}
+	if o.BalanceStatus == walletStatusFrozen &&
+		(resp.Status == payment.ProviderStatusPending || resp.Status == payment.ProviderStatusFailed) {
+		return checkPaidResultUnpaid
 	}
 	return ""
 }

@@ -85,6 +85,9 @@ type CreateOrderRequest struct {
 	OrderType       string
 	PlanID          int64
 	Locale          string
+	UseBalance      bool
+	walletAvailable float64
+	walletDeduction float64
 }
 
 type CreateOrderResponse struct {
@@ -93,6 +96,8 @@ type CreateOrderResponse struct {
 	PayAmount                     float64                         `json:"pay_amount"`
 	FeeRate                       float64                         `json:"fee_rate"`
 	BonusAmount                   float64                         `json:"bonus_amount"`
+	BalanceAmount                 float64                         `json:"balance_amount"`
+	BalanceStatus                 string                          `json:"balance_status"`
 	Status                        string                          `json:"status"`
 	ResultType                    payment.CreatePaymentResultType `json:"result_type,omitempty"`
 	PaymentType                   string                          `json:"payment_type"`
@@ -123,17 +128,20 @@ type OrderListParams struct {
 }
 
 type RefundPlan struct {
-	OrderID         int64
-	Order           *dbent.PaymentOrder
-	RefundAmount    float64
-	GatewayAmount   float64
-	Reason          string
-	Force           bool
-	DeductBalance   bool
-	DeductionType   string
-	BalanceToDeduct float64
-	SubDaysToDeduct int
-	SubscriptionID  int64
+	OrderID                int64
+	Order                  *dbent.PaymentOrder
+	RefundAmount           float64
+	GatewayAmount          float64
+	Reason                 string
+	Force                  bool
+	DeductBalance          bool
+	DeductionType          string
+	BalanceToDeduct        float64
+	WalletRefund           float64
+	principalDeducted      float64
+	balanceToRestoreAsGift float64
+	SubDaysToDeduct        int
+	SubscriptionID         int64
 	// deductionHeld 表示扣减已在进入 REFUND_PENDING 前执行并保留，终态收敛时不再重复扣减。
 	deductionHeld bool
 }
