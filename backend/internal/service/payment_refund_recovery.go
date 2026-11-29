@@ -14,7 +14,13 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
 
-const refundPreparationAudit = "REFUND_PREP:"
+const (
+	refundPreparationAudit       = "REFUND_PREP:"
+	refundReplayAudit            = "REFUND_REPLAY:"
+	refundObservedAudit          = "REFUND_SEEN:"
+	refundSubmissionTimeout      = 45 * time.Second
+	refundSubmissionRecoveryWait = 2 * time.Minute
+)
 
 var errRefundSubmissionClaimed = errors.New("refund submission already claimed")
 
@@ -152,4 +158,146 @@ func verifyRefundAttemptAmounts(o *dbent.PaymentOrder, p *RefundPlan, detail ref
 		return infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "refund audit and gateway amounts differ")
 	}
 	return nil
+}
+
+func refundReplayBinding(prov payment.Provider) string {
+	if replay, ok := prov.(payment.RefundReplayProvider); ok {
+		binding, _ := replay.RefundReplayPolicy()
+		return binding
+	}
+	return ""
+}
+
+func refundReplayDeadline(prov payment.Provider, sent refundPendingAuditDetail) (time.Time, bool) {
+	if replay, ok := prov.(payment.RefundReplayProvider); ok {
+		binding, window := replay.RefundReplayPolicy()
+		if sent.ReplayBinding != "" && !sent.requestedAt.IsZero() && window > 0 {
+			return sent.requestedAt.Add(window), binding == sent.ReplayBinding
+		}
+	}
+	return time.Time{}, false
+}
+
+func (s *PaymentService) replayPendingRefund(ctx context.Context, p *RefundPlan, prov payment.Provider) (*RefundResult, error) {
+	pending := &RefundResult{Warning: "gateway refund is still pending confirmation"}
+	if _, ok := prov.(payment.RefundReplayProvider); !ok {
+		return pending, nil
+	}
+	sent, err := s.loadRefundAttemptDetail(ctx, p.Order, refundSubmissionAudit+p.refundAttemptID)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyRefundAttemptAmounts(p.Order, p, sent); err != nil {
+		return nil, err
+	}
+	deadline, matchingCredential := refundReplayDeadline(prov, sent)
+	if sent.RefundID != "" || !matchingCredential || !time.Now().Before(deadline) {
+		return pending, nil
+	}
+	claimed, err := s.claimRefundReplay(ctx, p, deadline)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		return pending, nil
+	}
+	request := paymentRefundRequest(p)
+	request.Amount = sent.GatewayAmount
+	request.Reason = sent.Reason
+	if sendDeadline := time.Now().Add(refundSubmissionTimeout); sendDeadline.Before(deadline) {
+		deadline = sendDeadline
+	}
+	sendCtx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	resp, err := sendGatewayRefund(sendCtx, p, prov, request, "")
+	// A request error does not establish what happened to the first request.
+	if err != nil || resp == nil || resp.RefundID == "" {
+		return pending, nil
+	}
+	finalCtx, cancelFinal := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancelFinal()
+	switch resp.Status {
+	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
+		return s.finalizePendingRefundSuccess(finalCtx, p)
+	case payment.ProviderStatusFailed:
+		return s.finalizeRefundFailed(finalCtx, p, validateRefundProviderResponse(resp))
+	default:
+		return pending, s.recordObservedRefund(finalCtx, p, resp.RefundID)
+	}
+}
+
+func (s *PaymentService) claimRefundReplay(ctx context.Context, p *RefundPlan, deadline time.Time) (bool, error) {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.PaymentOrder.UpdateOneID(p.OrderID).Where(pendingRefundAttempt(p)).SetStatus(OrderStatusRefundPending).Save(ctx)
+	if dbent.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	claimed, err := tx.PaymentAuditLog.Query().Where(
+		paymentauditlog.OrderIDEQ(strconv.FormatInt(p.OrderID, 10)),
+		paymentauditlog.ActionIn(refundReplayAudit+p.refundAttemptID, refundObservedAudit+p.refundAttemptID),
+	).Exist(ctx)
+	if err != nil || claimed || !time.Now().Before(deadline) {
+		return false, err
+	}
+	if err := createPaymentAuditLogTx(ctx, tx.Client(), p.OrderID, refundReplayAudit+p.refundAttemptID, map[string]any{
+		"attemptID": p.refundAttemptID, "gatewayAmount": formatGatewayRefundAmount(p.GatewayAmount, p.Order),
+		"currency": PaymentOrderCurrency(p.Order), "deadline": deadline,
+	}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
+}
+
+func refundObservedID(ctx context.Context, client *dbent.Client, p *RefundPlan) (string, error) {
+	audit, err := client.PaymentAuditLog.Query().Where(
+		paymentauditlog.OrderIDEQ(strconv.FormatInt(p.OrderID, 10)),
+		paymentauditlog.ActionEQ(refundObservedAudit+p.refundAttemptID),
+	).Only(ctx)
+	if dbent.IsNotFound(err) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var detail struct{ RefundID string }
+	if err := json.Unmarshal([]byte(audit.Detail), &detail); err != nil {
+		return "", err
+	}
+	return detail.RefundID, nil
+}
+
+func (s *PaymentService) recordObservedRefund(ctx context.Context, p *RefundPlan, refundID string) error {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.PaymentOrder.UpdateOneID(p.OrderID).Where(pendingRefundAttempt(p)).SetStatus(OrderStatusRefundPending).Save(ctx)
+	if dbent.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	observed, err := refundObservedID(ctx, tx.Client(), p)
+	if err != nil {
+		return err
+	}
+	if observed != "" {
+		if observed != refundID {
+			return infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "gateway returned a different refund identifier")
+		}
+		return nil
+	}
+	if err := createPaymentAuditLogTx(ctx, tx.Client(), p.OrderID, refundObservedAudit+p.refundAttemptID, map[string]any{"refundID": refundID}); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

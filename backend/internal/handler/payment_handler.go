@@ -292,6 +292,10 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 			return
 		}
 		wechatOpenIDAppID = strings.TrimSpace(claims.AppID)
+		if wechatOpenIDAppID == "" {
+			response.ErrorFrom(c, infraerrors.Conflict("WECHAT_CHECKOUT_CONTEXT_CHANGED", "reauthorize checkout to bind the WeChat account"))
+			return
+		}
 		if req.OrderType == payment.OrderTypeSubscription {
 			digest := sha256.Sum256([]byte(strconv.FormatInt(subject.UserID, 10) + ":" + token))
 			resumeKey = hex.EncodeToString(digest[:13])

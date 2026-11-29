@@ -44,7 +44,15 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 		req.PaymentType = normalized
 	}
 	if req.WechatResumeKey != "" {
+		if req.WechatOpenIDAppID == "" {
+			return nil, wechatCheckoutContextChanged()
+		}
 		if err := s.rejectDuplicateWechatCheckout(ctx, req.WechatResumeKey); err != nil {
+			return nil, err
+		}
+	}
+	if req.WechatOpenIDAppID != "" {
+		if _, err := s.prepareCreateOrderSelectionContext(ctx, req); err != nil {
 			return nil, err
 		}
 	}
@@ -233,9 +241,8 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	return plan, nil
 }
 
-// Serialize subscriptions reserving the same instance's daily capacity until
-// the PENDING order commits and is visible to the next reservation.
-func subscriptionChannelStillAvailable(ctx context.Context, client *dbent.Client, selected *payment.InstanceSelection, method string) (bool, error) {
+// Lock the shared provider row until this online order's reservation commits.
+func paymentChannelStillAvailable(ctx context.Context, client *dbent.Client, selected *payment.InstanceSelection, method string, payAmount float64) (bool, error) {
 	id, err := strconv.ParseInt(selected.InstanceID, 10, 64)
 	if err != nil {
 		return false, err
@@ -258,7 +265,7 @@ func subscriptionChannelStillAvailable(ctx context.Context, client *dbent.Client
 	if err != nil {
 		return false, err
 	}
-	return payment.ProviderSubscriptionChannelLimits(instance, method, usage[selected.InstanceID]).Allows(selected.SubscriptionQuote.GatewayAmount), nil
+	return payment.ProviderChannelAvailability(instance, method, usage[selected.InstanceID]).Allows(payAmount), nil
 }
 
 func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount, bonusAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
@@ -269,8 +276,8 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	defer func() { _ = tx.Rollback() }()
 	pure := req.PaymentType == subscriptionWalletMethod
 	balanceStatus := walletStatusNone
-	if plan != nil && !pure {
-		ok, err := subscriptionChannelStillAvailable(ctx, tx.Client(), sel, req.PaymentType)
+	if sel != nil && !pure {
+		ok, err := paymentChannelStillAvailable(ctx, tx.Client(), sel, req.PaymentType, payAmount)
 		if err != nil {
 			return nil, err
 		}

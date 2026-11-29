@@ -346,8 +346,11 @@
                   <tr v-for="order in recentOrders" :key="order.id">
                     <td class="font-mono">{{ order.out_trade_no }}</td>
                     <td>{{ order.order_type === 'subscription' ? t('payment.console.typeSubscription') : t('payment.console.typeBalance') }}</td>
-                    <td class="font-mono console-orders__amount">{{ formatOrderPaymentAmount(order.pay_amount, order.currency) }}</td>
-                    <td>{{ t('payment.methods.' + order.payment_type, order.payment_type) }}</td>
+                    <td class="font-mono console-orders__amount">
+                      {{ formatOrderPaymentAmount(order.pay_amount, order.currency) }}
+                      <small v-if="walletAmountLine(order)" class="console-orders-sub">{{ walletAmountLine(order) }}</small>
+                    </td>
+                    <td>{{ walletMethodLabel(order) }}</td>
                     <td><span :class="['badge', consoleOrderBadgeClass(order.status)]">{{ t('payment.status.' + order.status.toLowerCase(), order.status) }}</span></td>
                     <td class="font-mono">{{ formatDateTimeToMinute(order.created_at) }}</td>
                   </tr>

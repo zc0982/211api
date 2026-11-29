@@ -93,16 +93,16 @@ func WithSubscriptionQuote(ctx context.Context, quote SubscriptionQuoteFunc) con
 	return context.WithValue(ctx, subscriptionQuoteContextKey, quote)
 }
 
-// SubscriptionChannelLimits exposes only the information needed to preview a quote.
-type SubscriptionChannelLimits struct {
+// ChannelAvailability exposes only the information needed to preview a quote.
+type ChannelAvailability struct {
 	SingleMin      float64  `json:"single_min"`
 	SingleMax      float64  `json:"single_max"`
 	DailyRemaining *float64 `json:"daily_remaining,omitempty"`
 }
 
-func ProviderSubscriptionChannelLimits(inst *dbent.PaymentProviderInstance, method PaymentType, usage float64) SubscriptionChannelLimits {
+func ProviderChannelAvailability(inst *dbent.PaymentProviderInstance, method PaymentType, usage float64) ChannelAvailability {
 	configured := getInstanceChannelLimits(inst, method)
-	limit := SubscriptionChannelLimits{SingleMin: configured.SingleMin, SingleMax: configured.SingleMax}
+	limit := ChannelAvailability{SingleMin: configured.SingleMin, SingleMax: configured.SingleMax}
 	if configured.DailyLimit > 0 {
 		remaining := decimal.Max(decimal.Zero, decimal.NewFromFloat(configured.DailyLimit).Sub(decimal.NewFromFloat(usage))).InexactFloat64()
 		limit.DailyRemaining = &remaining
@@ -110,7 +110,7 @@ func ProviderSubscriptionChannelLimits(inst *dbent.PaymentProviderInstance, meth
 	return limit
 }
 
-func (l SubscriptionChannelLimits) Allows(amount float64) bool {
+func (l ChannelAvailability) Allows(amount float64) bool {
 	return amount > 0 && amount >= l.SingleMin &&
 		(l.SingleMax <= 0 || amount <= l.SingleMax) &&
 		(l.DailyRemaining == nil || amount <= *l.DailyRemaining)
@@ -122,15 +122,8 @@ type instanceCandidate struct {
 	dailyUsed float64 // includes PENDING orders
 }
 
-// SelectInstance picks an enabled instance for the given provider key and payment type.
-// Subscription quoting checks each instance and never uses the legacy fallback.
-//
-// Flow:
-//  1. Query all enabled instances for providerKey, filter by supported paymentType
-//  2. Batch-query daily usage (PENDING + PAID + COMPLETED + RECHARGING) for all candidates
-//  3. Filter out instances where: single-min/max violated OR daily remaining < orderAmount
-//  4. Pick from survivors using the configured strategy (round-robin / least-amount)
-//  5. If all filtered out, fall back to full list (let the provider itself reject)
+// SelectInstance picks an enabled instance with enough shared capacity.
+// Subscription quotes may differ by instance, while recharge amounts are fixed.
 func (lb *DefaultLoadBalancer) SelectInstance(
 	ctx context.Context,
 	providerKey string,
@@ -138,46 +131,25 @@ func (lb *DefaultLoadBalancer) SelectInstance(
 	strategy Strategy,
 	orderAmount float64,
 ) (*InstanceSelection, error) {
-	// Step 1: query enabled instances matching payment type.
 	instances, err := lb.queryEnabledInstances(ctx, providerKey, paymentType)
+	if err != nil || len(instances) == 0 {
+		return nil, err
+	}
+	usage, err := GetProviderInstanceDailyUsage(ctx, lb.db, instances)
 	if err != nil {
 		return nil, err
 	}
-
-	quote, subscription := ctx.Value(subscriptionQuoteContextKey).(SubscriptionQuoteFunc)
-	if len(instances) == 0 {
-		if subscription {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("no enabled instance for payment type %s", paymentType)
-	}
-
-	// Step 2: batch-fetch daily usage for all candidates.
-	usage, usageErr := GetProviderInstanceDailyUsage(ctx, lb.db, instances)
-	if subscription {
-		if usageErr != nil {
-			return nil, usageErr
-		}
+	if quote, ok := ctx.Value(subscriptionQuoteContextKey).(SubscriptionQuoteFunc); ok {
 		return lb.selectSubscriptionInstance(instances, paymentType, strategy, usage, quote)
-	}
-	if usageErr != nil {
-		slog.Warn("batch daily usage query failed, treating all as zero", "error", usageErr)
 	}
 	candidates := make([]instanceCandidate, 0, len(instances))
 	for _, inst := range instances {
 		candidates = append(candidates, instanceCandidate{inst: inst, dailyUsed: usage[fmt.Sprint(inst.ID)]})
 	}
-
-	// Step 3: filter by limits.
 	available := filterByLimits(candidates, paymentType, orderAmount)
 	if len(available) == 0 {
-		slog.Warn("all instances exceeded limits, using full candidate list",
-			"provider", providerKey, "payment_type", paymentType,
-			"order_amount", orderAmount, "count", len(candidates))
-		available = candidates
+		return nil, nil
 	}
-
-	// Step 4: pick by strategy.
 	selected := lb.pickByStrategy(available, strategy)
 	return lb.buildSelection(selected.inst)
 }
@@ -193,7 +165,7 @@ func (lb *DefaultLoadBalancer) selectSubscriptionInstance(instances []*dbent.Pay
 			continue
 		}
 		used := usage[selection.InstanceID]
-		limits := ProviderSubscriptionChannelLimits(inst, method, used)
+		limits := ProviderChannelAvailability(inst, method, used)
 		amounts, err := quote(selection, limits.SingleMin)
 		if err != nil {
 			quoteErr = err
@@ -286,9 +258,9 @@ func GetProviderInstanceDailyUsage(ctx context.Context, db *dbent.Client, instan
 	err := db.PaymentOrder.Query().
 		Where(
 			paymentorder.ProviderInstanceIDIn(ids...),
-			paymentorder.StatusIn(
-				OrderStatusPending, OrderStatusPaid,
-				OrderStatusCompleted, OrderStatusRecharging,
+			paymentorder.Or(
+				paymentorder.StatusIn(OrderStatusPending, OrderStatusPaid, OrderStatusCompleted, OrderStatusRecharging),
+				paymentorder.PaidAtNotNil(),
 			),
 			paymentorder.CreatedAtGTE(todayStart),
 		).
@@ -313,26 +285,9 @@ func GetProviderInstanceDailyUsage(ctx context.Context, db *dbent.Client, instan
 func filterByLimits(candidates []instanceCandidate, paymentType PaymentType, orderAmount float64) []instanceCandidate {
 	var result []instanceCandidate
 	for _, c := range candidates {
-		cl := getInstanceChannelLimits(c.inst, paymentType)
-
-		if cl.SingleMin > 0 && orderAmount < cl.SingleMin {
-			slog.Info("order below instance single min, skipping",
-				"instance_id", c.inst.ID, "order", orderAmount, "min", cl.SingleMin)
-			continue
+		if ProviderChannelAvailability(c.inst, paymentType, c.dailyUsed).Allows(orderAmount) {
+			result = append(result, c)
 		}
-		if cl.SingleMax > 0 && orderAmount > cl.SingleMax {
-			slog.Info("order above instance single max, skipping",
-				"instance_id", c.inst.ID, "order", orderAmount, "max", cl.SingleMax)
-			continue
-		}
-		if cl.DailyLimit > 0 && c.dailyUsed+orderAmount > cl.DailyLimit {
-			slog.Info("instance daily remaining insufficient, skipping",
-				"instance_id", c.inst.ID, "used", c.dailyUsed,
-				"order", orderAmount, "limit", cl.DailyLimit)
-			continue
-		}
-
-		result = append(result, c)
 	}
 	return result
 }

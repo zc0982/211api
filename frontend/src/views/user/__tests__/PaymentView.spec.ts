@@ -1064,6 +1064,17 @@ describe('PaymentView console v3 layout', () => {
     expect(getMyOrders).toHaveBeenCalledWith({ page: 1, page_size: 5 })
   })
 
+  it('shows the wallet state and mixed method in desktop recent orders', async () => {
+    const wrapper = await mountRecharge([{
+      ...order, order_type: 'subscription', pay_amount: 0.251, currency: 'KWD',
+      balance_amount: 15, balance_status: 'FROZEN',
+    }])
+    const row = wrapper.get('[data-testid="recent-orders"] tbody tr')
+    expect(row.text()).toContain('KWD 0.251')
+    expect(row.get('small').text()).toBe('payment.wallet.amountFrozen')
+    expect(row.text()).toContain('payment.wallet.mixedMethod')
+  })
+
   it('hides the recent orders block when there are none or loading fails, without blocking checkout', async () => {
     const empty = await mountRecharge([])
     expect(empty.find('[data-testid="recent-orders"]').exists()).toBe(false)

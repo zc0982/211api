@@ -213,10 +213,18 @@ type RefundRequestIdentifier interface {
 	RefundRequestID(RefundRequest) string
 }
 
+// RefundMerchantReference exposes the request reference used in a merchant's records.
+type RefundMerchantReference interface {
+	MerchantRefundReference(RefundRequest) string
+}
+
 // RefundResponse is returned after a refund request.
 type RefundResponse struct {
 	RefundID string
 	Status   string // "success", "pending", "failed"
+	// AttemptNotFound means a complete query found no matching refund yet.
+	// It does not establish that the gateway rejected the request.
+	AttemptNotFound bool
 }
 
 // InstanceSelection holds the selected provider instance and its decrypted config.
@@ -253,6 +261,13 @@ type Provider interface {
 type RefundQueryProvider interface {
 	Provider
 	QueryRefund(ctx context.Context, req RefundQueryRequest) (*RefundResponse, error)
+}
+
+// RefundReplayProvider permits replay of an identical request during a bounded
+// idempotency window. The binding must match the credential used on first send.
+type RefundReplayProvider interface {
+	RefundQueryProvider
+	RefundReplayPolicy() (binding string, window time.Duration)
 }
 
 // NotificationConfirmer extends Provider for gateways whose verified

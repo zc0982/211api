@@ -275,15 +275,8 @@ func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*pay
 		return nil, fmt.Errorf("%w: airwallex auth: %v", payment.ErrRefundRejected, err)
 	}
 
-	requestIDParts := []string{"refund", intentID, req.Amount}
-	if req.Sequence != "" {
-		requestIDParts = append(requestIDParts, req.Sequence)
-	}
-	if req.AttemptID != "" {
-		requestIDParts = []string{"refund", intentID, req.AttemptID}
-	}
 	payload := airwallexCreateRefundRequest{
-		RequestID:       airwallexDeterministicRequestID(requestIDParts...),
+		RequestID:       a.MerchantRefundReference(req),
 		PaymentIntentID: intentID,
 		Amount:          newAirwallexRequestAmount(amount),
 		Reason:          strings.TrimSpace(req.Reason),
@@ -309,6 +302,18 @@ func (a *Airwallex) Refund(ctx context.Context, req payment.RefundRequest) (*pay
 	return refundResp, nil
 }
 
+func (a *Airwallex) MerchantRefundReference(req payment.RefundRequest) string {
+	intentID := strings.TrimSpace(req.TradeNo)
+	if req.AttemptID != "" {
+		return airwallexDeterministicRequestID("refund", intentID, req.AttemptID)
+	}
+	parts := []string{"refund", intentID, req.Amount}
+	if req.Sequence != "" {
+		parts = append(parts, req.Sequence)
+	}
+	return airwallexDeterministicRequestID(parts...)
+}
+
 func (a *Airwallex) QueryRefund(ctx context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {
 	refundID := strings.TrimSpace(req.RefundID)
 	if refundID == "" && (req.AttemptID == "" || strings.TrimSpace(req.TradeNo) == "") {
@@ -329,11 +334,11 @@ func (a *Airwallex) QueryRefund(ctx context.Context, req payment.RefundQueryRequ
 			return nil, err
 		}
 		if resp.ID == "" {
-			return &payment.RefundResponse{Status: payment.ProviderStatusPending}, nil
+			return &payment.RefundResponse{Status: payment.ProviderStatusPending, AttemptNotFound: true}, nil
 		}
 	}
 	if req.AttemptID != "" {
-		expectedID := airwallexDeterministicRequestID("refund", strings.TrimSpace(req.TradeNo), req.AttemptID)
+		expectedID := a.MerchantRefundReference(payment.RefundRequest{TradeNo: req.TradeNo, AttemptID: req.AttemptID})
 		expectedAmount, err := decimal.NewFromString(req.Amount)
 		if err != nil || resp.RequestID != expectedID || resp.PaymentIntentID != req.TradeNo ||
 			resp.ID == "" || !resp.Amount.Equal(expectedAmount) || !strings.EqualFold(resp.Currency, a.currency()) {
@@ -348,7 +353,7 @@ func (a *Airwallex) QueryRefund(ctx context.Context, req payment.RefundQueryRequ
 
 func (a *Airwallex) findRefundAttempt(ctx context.Context, token string, req payment.RefundQueryRequest) (airwallexRefund, error) {
 	intentID := strings.TrimSpace(req.TradeNo)
-	expectedID := airwallexDeterministicRequestID("refund", intentID, req.AttemptID)
+	expectedID := a.MerchantRefundReference(payment.RefundRequest{TradeNo: intentID, AttemptID: req.AttemptID})
 	query := url.Values{"payment_intent_id": {intentID}, "page_size": {"100"}}
 	for page := 0; ; page++ {
 		query.Set("page_num", strconv.Itoa(page))

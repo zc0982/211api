@@ -14,9 +14,17 @@
           <dt>{{ t('payment.wallet.reconcileAttempt') }}</dt>
           <dd class="break-all font-mono">{{ details.attempt_id }}</dd>
         </div>
+        <div v-if="details.merchant_reference" class="grid grid-cols-[1fr_2fr] gap-2">
+          <dt>{{ t('payment.wallet.reconcileMerchantReference') }}</dt>
+          <dd class="break-all font-mono">{{ details.merchant_reference }}</dd>
+        </div>
         <div class="grid grid-cols-[1fr_2fr] gap-2">
           <dt>{{ t('payment.wallet.reconcileGateway') }}</dt>
-          <dd class="font-mono">{{ details.currency }} {{ details.gateway_amount }}</dd>
+          <dd class="font-mono">{{ details.currency }} {{ details.gateway_amount }}<template v-if="details.provider"> · {{ t(`payment.methods.${details.provider}`) }}</template></dd>
+        </div>
+        <div v-if="details.submitted_at" class="grid grid-cols-[1fr_2fr] gap-2">
+          <dt>{{ t('payment.wallet.reconcileSubmittedAt') }}</dt>
+          <dd><time :datetime="details.submitted_at">{{ new Date(details.submitted_at).toLocaleString(locale) }}</time></dd>
         </div>
       </dl>
 
@@ -56,7 +64,7 @@ const emit = defineEmits<{
   (e: 'close'): void
   (e: 'submit', request: RefundReconciliationRequest): void
 }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const outcome = ref<RefundReconciliationRequest['outcome'] | ''>('')
 const evidence = ref('')
 const canSubmit = computed(() => !!outcome.value && !!evidence.value.trim() && !props.submitting)

@@ -24,6 +24,7 @@ import (
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/usersubscription"
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/handler"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
@@ -204,20 +205,24 @@ func TestSubscriptionWalletWechatCheckoutLimitsAndOAuthRoundTrip(t *testing.T) {
 	assertCheckoutWallet(t, pay, buyer.ID, 29, 19)
 	require.Zero(t, paymentCalls.Load())
 
-	start := request(http.MethodGet, first.Data.OAuth.AuthorizeURL, "", wxUA, nil)
-	require.Equal(t, http.StatusFound, start.Code, start.Body.String())
-	authorize, err := url.Parse(start.Header().Get("Location"))
-	require.NoError(t, err)
-	require.Equal(t, "compatible-app", authorize.Query().Get("appid"))
-	callbackURL := "/api/v1/auth/oauth/wechat/payment/callback?code=isolated-oauth&state=" + url.QueryEscape(authorize.Query().Get("state"))
-	callback := request(http.MethodGet, callbackURL, "", wxUA, start.Result().Cookies())
-	require.Equal(t, http.StatusFound, callback.Code)
-	location, err := url.Parse(callback.Header().Get("Location"))
-	require.NoError(t, err)
-	fragment, err := url.ParseQuery(location.Fragment)
-	require.NoError(t, err)
-	token := fragment.Get("wechat_resume_token")
-	require.NotEmpty(t, token, callback.Header().Get("Location"))
+	authorizeCheckout := func(authorizeURL string) string {
+		start := request(http.MethodGet, authorizeURL, "", wxUA, nil)
+		require.Equal(t, http.StatusFound, start.Code, start.Body.String())
+		authorize, err := url.Parse(start.Header().Get("Location"))
+		require.NoError(t, err)
+		require.Equal(t, "compatible-app", authorize.Query().Get("appid"))
+		callbackURL := "/api/v1/auth/oauth/wechat/payment/callback?code=isolated-oauth&state=" + url.QueryEscape(authorize.Query().Get("state"))
+		callback := request(http.MethodGet, callbackURL, "", wxUA, start.Result().Cookies())
+		require.Equal(t, http.StatusFound, callback.Code)
+		location, err := url.Parse(callback.Header().Get("Location"))
+		require.NoError(t, err)
+		fragment, err := url.ParseQuery(location.Fragment)
+		require.NoError(t, err)
+		token := fragment.Get("wechat_resume_token")
+		require.NotEmpty(t, token, callback.Header().Get("Location"))
+		return token
+	}
+	token := authorizeCheckout(first.Data.OAuth.AuthorizeURL)
 	require.Equal(t, int32(1), oauthCalls.Load())
 	assertCheckoutWallet(t, pay, buyer.ID, 29, 19)
 	count, err := client.PaymentOrder.Query().Where(paymentorder.UserIDEQ(buyer.ID), paymentorder.OrderTypeEQ(payment.OrderTypeSubscription)).Count(ctx)
@@ -252,6 +257,45 @@ func TestSubscriptionWalletWechatCheckoutLimitsAndOAuthRoundTrip(t *testing.T) {
 	count, err = client.PaymentOrder.Query().Where(paymentorder.UserIDEQ(buyer.ID), paymentorder.OrderTypeEQ(payment.OrderTypeSubscription)).Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+
+	// A valid OAuth context also fences the no-gateway pure-balance branch.
+	buyer = creditCheckoutFixture(t, ctx, client, users, recharge, 19)
+	initial = request(http.MethodPost, "/api/v1/payment/orders", confirmation, wxUA, nil)
+	require.Equal(t, http.StatusOK, initial.Code, initial.Body.String())
+	require.NoError(t, json.Unmarshal(initial.Body.Bytes(), &first))
+	require.Equal(t, payment.CreatePaymentResultOAuthRequired, first.Data.ResultType)
+	token = authorizeCheckout(first.Data.OAuth.AuthorizeURL)
+	require.Equal(t, int32(2), oauthCalls.Load())
+	resumeBody = fmt.Sprintf(`{"payment_type":"wxpay","wechat_resume_token":%q}`, token)
+	topup := createWalletRechargeTestOrder(t, client, buyer, 1, 0, service.OrderStatusPaid)
+	require.NoError(t, recharge.ExecuteBalanceFulfillment(ctx, topup.ID))
+	assertCheckoutWallet(t, pay, buyer.ID, 30, 20)
+
+	require.NoError(t, settings.Set(ctx, service.SettingKeyWeChatConnectAppID, "incompatible-app"))
+	changed = request(http.MethodPost, "/api/v1/payment/orders", resumeBody, wxUA, nil)
+	require.Equal(t, http.StatusConflict, changed.Code, changed.Body.String())
+	require.Contains(t, changed.Body.String(), "WECHAT_CHECKOUT_CONTEXT_CHANGED")
+	assertCheckoutWallet(t, pay, buyer.ID, 30, 20)
+	count, err = client.PaymentOrder.Query().Where(paymentorder.UserIDEQ(buyer.ID), paymentorder.OrderTypeEQ(payment.OrderTypeSubscription)).Count(ctx)
+	require.NoError(t, err)
+	require.Zero(t, count)
+	count, err = client.UserSubscription.Query().Where(usersubscription.UserIDEQ(buyer.ID), usersubscription.GroupIDEQ(plan.GroupID)).Count(ctx)
+	require.NoError(t, err)
+	require.Zero(t, count)
+
+	require.NoError(t, settings.Set(ctx, service.SettingKeyWeChatConnectAppID, "compatible-app"))
+	resumed = request(http.MethodPost, "/api/v1/payment/orders", resumeBody, wxUA, nil)
+	require.Equal(t, http.StatusOK, resumed.Code, resumed.Body.String())
+	require.NoError(t, json.Unmarshal(resumed.Body.Bytes(), &second))
+	require.Equal(t, payment.CreatePaymentResultCompleted, second.Data.ResultType)
+	require.Equal(t, 20.0, second.Data.BalanceAmount)
+	require.Zero(t, second.Data.PayAmount)
+	require.Equal(t, "CAPTURED", second.Data.BalanceStatus)
+	assertCheckoutWallet(t, pay, buyer.ID, 10, 0)
+	count, err = client.UserSubscription.Query().Where(usersubscription.UserIDEQ(buyer.ID), usersubscription.GroupIDEQ(plan.GroupID)).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	require.Equal(t, int32(1), paymentCalls.Load())
 
 	_, err = client.PaymentProviderInstance.UpdateOneID(compatible.ID).SetEnabled(false).Save(ctx)
 	require.NoError(t, err)

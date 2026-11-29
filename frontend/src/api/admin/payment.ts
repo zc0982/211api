@@ -68,6 +68,9 @@ export interface RefundReconciliation {
   attempt_id: string
   gateway_amount: string
   currency: string
+  provider?: string
+  submitted_at?: string
+  merchant_reference?: string
 }
 
 export interface RefundReconciliationRequest {

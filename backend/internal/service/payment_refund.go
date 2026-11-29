@@ -215,7 +215,8 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	// REFUND_PENDING 只能通过 QueryAndFinalizeRefund 收敛：重新发起会重复扣减并向网关重复退款。
 	ok := []string{OrderStatusCompleted, OrderStatusRefundRequested, OrderStatusRefundFailed}
 	refundableFailedOrder := o.Status == OrderStatusFailed && (isUnfulfilledWalletOrder(o) || isCapturedWalletOrder(o))
-	refundablePartialOrder := o.Status == OrderStatusPartiallyRefunded && o.BalanceAmount > 0
+	refundablePartialOrder := o.Status == OrderStatusPartiallyRefunded && o.OrderType == payment.OrderTypeSubscription &&
+		(o.BalanceAmount > 0 || o.SettledRefundAmount > 0)
 	if !psSliceContains(ok, o.Status) && !refundableFailedOrder && !refundablePartialOrder {
 		return nil, nil, infraerrors.BadRequest("INVALID_STATUS", "order status does not allow refund")
 	}
@@ -234,6 +235,11 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	walletRefund, ga := splitPaymentRefund(o, amt)
+	if o.OrderType == payment.OrderTypeSubscription {
+		if err := validateSubscriptionRefundGatewayAmount(o, amt, walletRefund, ga); err != nil {
+			return nil, nil, err
+		}
+	}
 	if ga > 0 || o.BalanceAmount == 0 {
 		inst, instErr := s.getRefundOrderProviderInstance(ctx, o)
 		if instErr != nil {
@@ -242,9 +248,6 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		}
 		if inst == nil || !inst.RefundEnabled {
 			return nil, nil, infraerrors.Forbidden("REFUND_DISABLED", "refund is not enabled for this order's provider")
-		}
-		if o.BalanceAmount > 0 && o.PaymentTradeNo == "" {
-			return nil, nil, infraerrors.BadRequest("REFUND_DISABLED", "gateway transaction reference is missing")
 		}
 	}
 	rr := strings.TrimSpace(reason)
@@ -282,7 +285,14 @@ func paymentRefundableAmount(o *dbent.PaymentOrder) float64 {
 
 func splitPaymentRefund(o *dbent.PaymentOrder, amount float64) (wallet, gateway float64) {
 	if o.BalanceAmount <= 0 {
-		return 0, calculateGatewayRefundAmount(o.Amount, o.PayAmount, amount, PaymentOrderCurrency(o))
+		currency := PaymentOrderCurrency(o)
+		if o.OrderType != payment.OrderTypeSubscription {
+			return 0, calculateGatewayRefundAmount(o.Amount, o.PayAmount, amount, currency)
+		}
+		former := calculateGatewayRefundAmount(o.Amount, o.PayAmount, o.SettledRefundAmount, currency)
+		cumulative := decimal.NewFromFloat(o.SettledRefundAmount).Add(decimal.NewFromFloat(amount)).InexactFloat64()
+		later := calculateGatewayRefundAmount(o.Amount, o.PayAmount, cumulative, currency)
+		return 0, subscriptionExternalAmount(later, former)
 	}
 	var formerWallet float64
 	if o.BalanceStatus == walletStatusCaptured || o.BalanceStatus == walletStatusRefunded {
@@ -301,6 +311,26 @@ func splitPaymentRefund(o *dbent.PaymentOrder, amount float64) (wallet, gateway 
 			Sub(decimal.NewFromFloat(formerExternal).Mul(ratio).Round(digits)).InexactFloat64()
 	}
 	return
+}
+
+func validateSubscriptionRefundGatewayAmount(o *dbent.PaymentOrder, amount, wallet, gateway float64) error {
+	if subscriptionExternalAmount(amount, wallet) == 0 {
+		return nil
+	}
+	if gateway <= 0 {
+		return infraerrors.BadRequest("REFUND_BELOW_GATEWAY_UNIT", "cash portion rounds to zero in the gateway currency")
+	}
+	remaining := subscriptionExternalAmount(paymentRefundableAmount(o), o.SettledRefundAmount)
+	if amount < remaining {
+		_, finalGateway := splitPaymentRefund(o, remaining)
+		if gateway >= finalGateway {
+			return infraerrors.BadRequest("REFUND_REQUIRES_FULL_AMOUNT", "submit a full refund to return all remaining gateway funds")
+		}
+	}
+	if o.PaymentTradeNo == "" {
+		return infraerrors.BadRequest("REFUND_DISABLED", "gateway transaction reference is missing")
+	}
+	return nil
 }
 
 func (s *PaymentService) prepDeduct(ctx context.Context, o *dbent.PaymentOrder, p *RefundPlan, force bool) *RefundResult {
@@ -543,6 +573,9 @@ func (s *PaymentService) ExecuteRefund(ctx context.Context, p *RefundPlan) (*Ref
 }
 
 func (s *PaymentService) executeSubscriptionWalletRefund(ctx context.Context, p *RefundPlan) (*RefundResult, error) {
+	if err := validateSubscriptionRefundGatewayAmount(p.Order, p.RefundAmount, p.WalletRefund, p.GatewayAmount); err != nil {
+		return nil, err
+	}
 	if p.GatewayAmount > 0 {
 		if err := s.prepareSubscriptionRefund(ctx, p); err != nil {
 			return nil, err
@@ -599,19 +632,34 @@ func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.
 		})
 		return nil, err
 	}
-	request := payment.RefundRequest{
-		TradeNo: p.Order.PaymentTradeNo, OrderID: p.Order.OutTradeNo,
-		Amount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
-		Reason: p.Reason, Sequence: refundPaymentSequence(p.Order), AttemptID: p.refundAttemptID,
-	}
+	request := paymentRefundRequest(p)
 	lookupID := ""
 	if identifier, ok := prov.(payment.RefundRequestIdentifier); ok {
 		lookupID = identifier.RefundRequestID(request)
 	}
-	if err := s.recordRefundSubmission(ctx, p, lookupID); err != nil {
+	sentAt, err := s.recordRefundSubmission(ctx, p, lookupID, refundReplayBinding(prov))
+	if err != nil {
 		return nil, err
 	}
 
+	sendCtx, cancel := context.WithDeadline(ctx, sentAt.Add(refundSubmissionTimeout))
+	defer cancel()
+	return sendGatewayRefund(sendCtx, p, prov, request, lookupID)
+}
+
+func paymentRefundRequest(p *RefundPlan) payment.RefundRequest {
+	return payment.RefundRequest{
+		TradeNo: p.Order.PaymentTradeNo, OrderID: p.Order.OutTradeNo,
+		Amount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
+		Reason: p.Reason, Sequence: refundPaymentSequence(p.Order), AttemptID: p.refundAttemptID,
+	}
+}
+
+func sendGatewayRefund(ctx context.Context, p *RefundPlan, prov payment.Provider, request payment.RefundRequest, lookupID string) (*payment.RefundResponse, error) {
+	if ctx.Err() != nil {
+		p.gatewayOutcomeUnknown = true
+		return &payment.RefundResponse{Status: payment.ProviderStatusPending, RefundID: lookupID}, nil
+	}
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, refundErr := prov.Refund(ctx, request)
 	finishProviderCall()
@@ -636,36 +684,39 @@ func (s *PaymentService) gwRefund(ctx context.Context, p *RefundPlan) (*payment.
 
 const refundSubmissionAudit = "REFUND_SENT:"
 
-func (s *PaymentService) recordRefundSubmission(ctx context.Context, p *RefundPlan, refundID string) error {
+func (s *PaymentService) recordRefundSubmission(ctx context.Context, p *RefundPlan, refundID, replayBinding string) (time.Time, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
 	if _, err := tx.PaymentOrder.UpdateOneID(p.OrderID).Where(refundingAttempt(p)).
 		SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetForceRefund(p.Force).Save(ctx); err != nil {
 		if dbent.IsNotFound(err) {
-			return errRefundSubmissionClaimed
+			return time.Time{}, errRefundSubmissionClaimed
 		}
-		return err
+		return time.Time{}, err
 	}
 	sent, err := tx.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(p.OrderID, 10)),
 		paymentauditlog.ActionEQ(refundSubmissionAudit+p.refundAttemptID)).Exist(ctx)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
 	if sent {
-		return errRefundSubmissionClaimed
+		return time.Time{}, errRefundSubmissionClaimed
 	}
-	data, err := json.Marshal(refundAttemptDetail(p, refundID))
+	detail := refundAttemptDetail(p, refundID)
+	detail.ReplayBinding = replayBinding
+	data, err := json.Marshal(detail)
 	if err != nil {
-		return err
+		return time.Time{}, err
 	}
-	if _, err := tx.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(p.OrderID, 10)).
-		SetOperator("admin").SetAction(refundSubmissionAudit + p.refundAttemptID).SetDetail(string(data)).Save(ctx); err != nil {
-		return err
+	sentLog, err := tx.PaymentAuditLog.Create().SetOrderID(strconv.FormatInt(p.OrderID, 10)).
+		SetOperator("admin").SetAction(refundSubmissionAudit + p.refundAttemptID).SetDetail(string(data)).Save(ctx)
+	if err != nil {
+		return time.Time{}, err
 	}
-	return tx.Commit()
+	return sentLog.CreatedAt, tx.Commit()
 }
 
 func refundPaymentSequence(o *dbent.PaymentOrder) string {
@@ -727,10 +778,14 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 			}
 			return s.executePreparedRefund(ctx, plan)
 		}
-		if time.Since(o.UpdatedAt) < 2*time.Minute {
+		sent, err := s.loadRefundAttemptDetail(ctx, o, refundSubmissionAudit+o.RefundAttemptID)
+		if err != nil {
+			return nil, err
+		}
+		if time.Since(sent.requestedAt) < refundSubmissionRecoveryWait {
 			return &RefundResult{Warning: "refund submission is still in progress"}, nil
 		}
-		o, err = s.recoverSubmittedRefund(ctx, o)
+		o, err = s.recoverSubmittedRefund(ctx, o, sent)
 		if err != nil {
 			return nil, err
 		}
@@ -760,11 +815,18 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	if err := verifyRefundAttemptAmounts(o, plan, pendingDetail); err != nil {
 		return nil, err
 	}
+	lookupID := pendingDetail.RefundID
+	if pendingDetail.OutcomeUnknown && lookupID == "" {
+		lookupID, err = refundObservedID(ctx, s.entClient, plan)
+		if err != nil {
+			return nil, err
+		}
+	}
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 	resp, err := queryProvider.QueryRefund(ctx, payment.RefundQueryRequest{
 		TradeNo:     o.PaymentTradeNo,
 		OrderID:     o.OutTradeNo,
-		RefundID:    pendingDetail.RefundID,
+		RefundID:    lookupID,
 		Amount:      gatewayAmount,
 		AttemptID:   o.RefundAttemptID,
 		RequestedAt: pendingDetail.requestedAt,
@@ -784,8 +846,7 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 			return early, nil
 		}
 	}
-	if o.RefundAttemptID != "" && resp != nil && resp.RefundID != "" &&
-		pendingDetail.RefundID != "" && resp.RefundID != pendingDetail.RefundID {
+	if o.RefundAttemptID != "" && resp != nil && resp.RefundID != "" && lookupID != "" && resp.RefundID != lookupID {
 		return nil, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "gateway returned a different refund identifier")
 	}
 	if resp == nil {
@@ -795,6 +856,16 @@ func (s *PaymentService) QueryAndFinalizeRefund(ctx context.Context, oid int64) 
 	case payment.ProviderStatusSuccess, payment.ProviderStatusRefunded:
 		return s.finalizePendingRefundSuccess(ctx, plan)
 	case payment.ProviderStatusPending:
+		if pendingDetail.OutcomeUnknown && pendingDetail.DurablePreparation && lookupID == "" {
+			if resp.AttemptNotFound {
+				return s.replayPendingRefund(ctx, plan, prov)
+			}
+			if resp.RefundID != "" {
+				if err := s.recordObservedRefund(ctx, plan, resp.RefundID); err != nil {
+					return nil, err
+				}
+			}
+		}
 		return &RefundResult{Success: false, Warning: "gateway refund is still pending confirmation"}, nil
 	case payment.ProviderStatusFailed:
 		return s.finalizeRefundFailed(ctx, plan, validateRefundProviderResponse(resp))
@@ -1055,6 +1126,7 @@ type refundPendingAuditDetail struct {
 	DurablePreparation         bool                 `json:"durablePreparation,omitempty"`
 	DeferSubscriptionDeduction bool                 `json:"deferSubscriptionDeduction,omitempty"`
 	RefundID                   string               `json:"refundID"`
+	ReplayBinding              string               `json:"replayBinding,omitempty"`
 	RefundAmount               float64              `json:"refundAmount"`
 	Reason                     string               `json:"reason"`
 	Force                      bool                 `json:"force"`
@@ -1089,11 +1161,7 @@ func (d refundPendingAuditDetail) applyTo(p *RefundPlan) {
 }
 
 // Recover only the recorded submission. A concurrent finalization can make this snapshot stale.
-func (s *PaymentService) recoverSubmittedRefund(ctx context.Context, order *dbent.PaymentOrder) (*dbent.PaymentOrder, error) {
-	detail, err := s.loadRefundAttemptDetail(ctx, order, refundSubmissionAudit+order.RefundAttemptID)
-	if err != nil {
-		return nil, err
-	}
+func (s *PaymentService) recoverSubmittedRefund(ctx context.Context, order *dbent.PaymentOrder, detail refundPendingAuditDetail) (*dbent.PaymentOrder, error) {
 	plan := s.refundFinalizePlan(order)
 	if err := verifyRefundAttemptAmounts(order, plan, detail); err != nil {
 		return nil, err

@@ -1,0 +1,389 @@
+//go:build integration
+
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
+	"github.com/Wei-Shaw/sub2api/ent/redeemcode"
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/handler"
+	adminhandler "github.com/Wei-Shaw/sub2api/internal/handler/admin"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/server/routes"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	stripe "github.com/stripe/stripe-go/v85"
+)
+
+func TestSubscriptionWalletRefundDispatchRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		provider string
+		lostACK  bool
+		age      time.Duration
+		manual   bool
+	}{
+		{"Airwallex stopped before HTTP", payment.TypeAirwallex, false, 3 * time.Minute, true},
+		{"Airwallex accepted but hidden from its refund list", payment.TypeAirwallex, true, 0, true},
+		{"Stripe stopped before HTTP", payment.TypeStripe, false, 3 * time.Minute, false},
+		{"Stripe accepted but hidden within replay window", payment.TypeStripe, true, 22 * time.Hour, false},
+		{"Stripe accepted after replay cutoff", payment.TypeStripe, true, 23*time.Hour + time.Second, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			client, recharge, _, users, plan := newWalletPaymentTest(t)
+			pay, cfg := walletTestCheckoutService(t, client, users, "1", "0", nil)
+			buyer := creditCheckoutFixture(t, ctx, client, users, recharge, 15)
+
+			var stopBeforeHTTP, loseACK atomic.Bool
+			var firstKey string
+			var mu sync.Mutex
+			var requests []string
+			outboundPayouts := map[string]string{}
+			// Every lookup is temporarily empty even if the POST completed on the merchant side.
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/api/v1/authentication/login":
+					_, _ = fmt.Fprintf(w, `{"token":"isolated","expires_at":%q}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+				case r.URL.Path == "/api/v1/pa/payment_intents/create":
+					_, _ = fmt.Fprint(w, `{"id":"pi_refund_fixture","client_secret":"isolated"}`)
+				case r.URL.Path == "/v1/payment_intents":
+					_, _ = fmt.Fprint(w, `{"id":"pi_refund_fixture","client_secret":"isolated","currency":"usd"}`)
+				case isFixtureRefundPOST(r):
+					mu.Lock()
+					defer mu.Unlock()
+					if tc.provider == payment.TypeStripe {
+						if !assert.NoError(t, r.ParseForm()) {
+							w.WriteHeader(400)
+							return
+						}
+						attempt := r.Form.Get("metadata[211api_refund_attempt]")
+						key := r.Header.Get("Idempotency-Key")
+						assert.Equal(t, "re-"+attempt, key)
+						assert.Equal(t, "pi_refund_fixture", r.Form.Get("payment_intent"))
+						assert.Equal(t, "100", r.Form.Get("amount"))
+						requests = append(requests, key)
+						if outboundPayouts[key] == "" {
+							outboundPayouts[key] = fmt.Sprintf(`{"id":"re_fixture","amount":100,"currency":"usd","payment_intent":"pi_refund_fixture","status":"succeeded","metadata":{"211api_refund_attempt":%q}}`, attempt)
+						}
+						_, _ = fmt.Fprint(w, outboundPayouts[key])
+						return
+					}
+					var body struct {
+						RequestID string      `json:"request_id"`
+						Amount    json.Number `json:"amount"`
+					}
+					assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					assert.NotEmpty(t, body.RequestID)
+					assert.Equal(t, 1.0, requireFixtureAmount(t, body.Amount))
+					requests = append(requests, body.RequestID)
+					outboundPayouts[body.RequestID] = "accepted"
+					_, _ = fmt.Fprint(w, `{"id":"rfd_fixture","status":"SETTLED"}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds":
+					_, _ = fmt.Fprint(w, `{"items":[],"has_more":false}`)
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/refunds":
+					_, _ = fmt.Fprint(w, `{"object":"list","data":[],"has_more":false,"url":"/v1/refunds"}`)
+				default:
+					t.Errorf("unexpected path %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(400)
+				}
+			}))
+			t.Cleanup(gateway.Close)
+			local, err := url.Parse(gateway.URL)
+			require.NoError(t, err)
+			original := http.DefaultTransport
+			transport := walletRefundHTTPTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host != "api-demo.airwallex.com" && r.URL.Host != local.Host {
+					return nil, fmt.Errorf("refusing non-fixture destination %s", r.URL.Host)
+				}
+				if isFixtureRefundPOST(r) && stopBeforeHTTP.CompareAndSwap(true, false) {
+					firstKey = r.Header.Get("Idempotency-Key")
+					runtime.Goexit() // The durable send audit committed, but the POST never left the process.
+				}
+				copy := r.Clone(r.Context())
+				copy.URL.Scheme, copy.URL.Host, copy.Host = local.Scheme, local.Host, local.Host
+				resp, err := original.RoundTrip(copy)
+				if isFixtureRefundPOST(r) && loseACK.CompareAndSwap(true, false) && err == nil {
+					_, _ = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+					return nil, io.ErrUnexpectedEOF
+				}
+				return resp, err
+			})
+			oldStripeBackend := stripe.GetBackend(stripe.APIBackend)
+			stripe.SetBackend(stripe.APIBackend, stripe.GetBackendWithConfig(stripe.APIBackend, &stripe.BackendConfig{
+				HTTPClient: &http.Client{Transport: transport},
+				URL:        stripe.String(gateway.URL), MaxNetworkRetries: stripe.Int64(0),
+			}))
+			http.DefaultTransport = transport
+			t.Cleanup(func() {
+				stripe.SetBackend(stripe.APIBackend, oldStripeBackend)
+				http.DefaultTransport = original
+			})
+
+			instance, err := cfg.CreateProviderInstance(ctx, service.CreateProviderInstanceRequest{
+				ProviderKey: tc.provider, Name: "isolated refund recovery",
+				Enabled: true, RefundEnabled: true, SupportedTypes: []string{tc.provider},
+				Config: map[string]string{
+					"clientId": uuid.NewString(), "apiKey": "isolated", "webhookSecret": "isolated",
+					"apiBase": "https://api-demo.airwallex.com/api/v1", "currency": "USD",
+					"secretKey": "sk_test_isolated_recovery", "publishableKey": "pk_test_isolated_recovery",
+				},
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.PaymentProviderInstance.DeleteOneID(instance.ID).Exec(ctx) })
+			res, created := submitWalletCheckout(t, pay, cfg, buyer.ID, plan.ID, tc.provider, true, nil)
+			require.Equal(t, http.StatusOK, res.Code, res.Body.String())
+			require.Equal(t, 15.0, created.BalanceAmount)
+			require.NoError(t, pay.HandlePaymentNotification(ctx, &payment.PaymentNotification{
+				OrderID: created.OutTradeNo, TradeNo: "pi_refund_fixture", Amount: created.PayAmount,
+				Status: payment.ProviderStatusSuccess, Metadata: map[string]string{"currency": "USD"},
+			}, tc.provider))
+
+			base := fmt.Sprintf("/api/v1/admin/payment/orders/%d/refund", created.OrderID)
+			body := `{"amount":16,"reason":"original merchant verification","deduct_balance":false}`
+			if tc.lostACK {
+				loseACK.Store(true)
+				result := walletAdminRefundRequest(pay, cfg, service.RoleAdmin, http.MethodPost, base, body)
+				require.Equal(t, 200, result.Code, result.Body.String())
+				require.Contains(t, result.Body.String(), "outcome is unknown")
+			} else {
+				stopBeforeHTTP.Store(true)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					walletAdminRefundRequest(pay, cfg, service.RoleAdmin, http.MethodPost, base, body)
+				}()
+				select {
+				case <-done:
+				case <-time.After(10 * time.Second):
+					t.Fatal("first refund never reached the dispatch boundary")
+				}
+				require.False(t, stopBeforeHTTP.Load(), "request did not reach the dispatch boundary")
+			}
+			originalAttempt, err := client.PaymentOrder.Get(ctx, created.OrderID)
+			require.NoError(t, err)
+			require.NotEmpty(t, originalAttempt.RefundAttemptID)
+			wantState, initialPosts := service.OrderStatusRefunding, 0
+			if tc.lostACK {
+				wantState, initialPosts = service.OrderStatusRefundPending, 1
+			}
+			require.Equal(t, wantState, originalAttempt.Status)
+			require.Zero(t, originalAttempt.SettledRefundAmount)
+			assertCheckoutWallet(t, pay, buyer.ID, 10, 0)
+			mu.Lock()
+			require.Len(t, requests, initialPosts)
+			mu.Unlock()
+			age := tc.age
+			if age > 0 {
+				count, err := integrationDB.ExecContext(ctx,
+					"UPDATE payment_audit_logs SET created_at = $1 WHERE order_id = $2 AND action = $3",
+					time.Now().Add(-age), strconv.FormatInt(created.OrderID, 10), "REFUND_SENT:"+originalAttempt.RefundAttemptID)
+				require.NoError(t, err)
+				rows, err := count.RowsAffected()
+				require.NoError(t, err)
+				require.EqualValues(t, 1, rows)
+			}
+
+			// Keep the database and build a fresh service after the interrupted request.
+			restarted, restartCfg := walletTestCheckoutService(t, client, users, "1", "0", nil)
+			query := func() *httptest.ResponseRecorder {
+				return walletAdminRefundRequest(restarted, restartCfg, service.RoleAdmin, http.MethodPost, base+"/query", "")
+			}
+			if !tc.manual {
+				if tc.lostACK {
+					early := walletAdminRefundRequest(restarted, restartCfg, service.RoleAdmin, http.MethodGet, base+"/reconciliation", "")
+					require.Equal(t, 409, early.Code, early.Body.String())
+					require.Contains(t, early.Body.String(), "REFUND_REPLAY_AVAILABLE")
+				}
+				start := make(chan struct{})
+				results := make(chan *httptest.ResponseRecorder, 2)
+				for range 2 {
+					go func() { <-start; results <- query() }()
+				}
+				close(start)
+				var successes int
+				for range 2 {
+					r := <-results
+					if strings.Contains(r.Body.String(), `"success":true`) {
+						successes++
+					}
+				}
+				require.Equal(t, 1, successes)
+			} else {
+				for range 2 {
+					r := query()
+					require.Equal(t, 200, r.Code, r.Body.String())
+					require.Contains(t, r.Body.String(), "pending confirmation")
+				}
+				for _, requested := range []string{body, `{"amount":17,"deduct_balance":false}`} {
+					r := walletAdminRefundRequest(restarted, restartCfg, service.RoleAdmin, http.MethodPost, base, requested)
+					require.Equal(t, 400, r.Code, r.Body.String())
+					require.Contains(t, r.Body.String(), "INVALID_STATUS")
+				}
+				assertCheckoutWallet(t, restarted, buyer.ID, 10, 0)
+
+				outcome := "failed"
+				if tc.lostACK {
+					outcome = "success"
+				}
+				resolve := fmt.Sprintf(`{"attempt_id":%q,"outcome":%q,"evidence":"merchant statement fixture 491"}`, originalAttempt.RefundAttemptID, outcome)
+				engine, adminToken, sharedKey, actorID := walletRealRefundAdminRoutes(t, client, users, restarted, restartCfg)
+				reconcile := func(method, token, key string) *httptest.ResponseRecorder {
+					return runRefundAdminRoute(engine, method, base+"/reconciliation", resolve, token, key)
+				}
+				shared := reconcile(http.MethodPost, "", sharedKey)
+				require.Equal(t, 403, shared.Code, shared.Body.String())
+				require.Contains(t, shared.Body.String(), "REFUND_RECONCILIATION_LOGIN_REQUIRED")
+
+				details := reconcile(http.MethodGet, adminToken, "")
+				require.Equal(t, 200, details.Code, details.Body.String())
+				require.Contains(t, details.Body.String(), originalAttempt.RefundAttemptID)
+				require.Contains(t, details.Body.String(), `"gateway_amount":"1.00"`)
+				var receipt struct{ Data service.ManualRefundDetails }
+				require.NoError(t, json.Unmarshal(details.Body.Bytes(), &receipt))
+				require.Equal(t, tc.provider, receipt.Data.Provider)
+				require.NotEmpty(t, receipt.Data.MerchantReference)
+				require.False(t, receipt.Data.SubmittedAt.IsZero())
+				if tc.lostACK {
+					mu.Lock()
+					assert.Equal(t, requests[0], receipt.Data.MerchantReference)
+					mu.Unlock()
+				}
+				verified := reconcile(http.MethodPost, adminToken, "")
+				require.Equal(t, 200, verified.Code, verified.Body.String())
+				duplicate := reconcile(http.MethodPost, adminToken, "")
+				require.Equal(t, 409, duplicate.Code, duplicate.Body.String())
+				manual, err := client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(created.OrderID, 10)),
+					paymentauditlog.ActionEQ("REFUND_MANUAL:"+originalAttempt.RefundAttemptID)).Only(ctx)
+				require.NoError(t, err)
+				require.Equal(t, fmt.Sprintf("admin:%d", actorID), manual.Operator)
+				require.Contains(t, manual.Detail, "merchant statement fixture 491")
+				require.Contains(t, manual.Detail, `"authMethod":"jwt"`)
+			}
+
+			final, err := client.PaymentOrder.Get(ctx, created.OrderID)
+			require.NoError(t, err)
+			require.Equal(t, originalAttempt.RefundAttemptID, final.RefundAttemptID)
+			audits := client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(created.OrderID, 10)))
+			okAudits, err := audits.Clone().Where(paymentauditlog.ActionHasPrefix("REFUND_SUCCESS:")).Count(ctx)
+			require.NoError(t, err)
+			replayAudits, err := audits.Clone().Where(paymentauditlog.ActionHasPrefix("REFUND_REPLAY:")).Count(ctx)
+			require.NoError(t, err)
+			walletCredits, err := client.RedeemCode.Query().Where(redeemcode.UsedByEQ(buyer.ID),
+				redeemcode.TypeEQ(service.RedeemTypeSubscriptionBalance), redeemcode.ValueGT(0)).Count(ctx)
+			require.NoError(t, err)
+			require.Equal(t, okAudits, walletCredits)
+			mu.Lock()
+			defer mu.Unlock()
+			if !tc.manual {
+				require.Equal(t, 1, replayAudits)
+				require.Len(t, requests, initialPosts+1)
+				require.Len(t, outboundPayouts, 1)
+				for _, key := range requests {
+					require.Equal(t, "re-"+originalAttempt.RefundAttemptID, key)
+				}
+				if !tc.lostACK {
+					require.Equal(t, requests[0], firstKey)
+				}
+			} else {
+				require.Zero(t, replayAudits)
+				require.Len(t, requests, initialPosts)
+				require.Len(t, outboundPayouts, initialPosts)
+			}
+			if tc.manual && !tc.lostACK {
+				require.Equal(t, service.OrderStatusCompleted, final.Status)
+				require.Zero(t, final.SettledRefundAmount)
+				require.Zero(t, final.RefundAmount)
+				require.Zero(t, okAudits)
+				assertCheckoutWallet(t, restarted, buyer.ID, 10, 0)
+			} else {
+				require.Equal(t, service.OrderStatusPartiallyRefunded, final.Status)
+				require.Equal(t, 16.0, final.SettledRefundAmount)
+				require.Equal(t, 1, okAudits)
+				assertCheckoutWallet(t, restarted, buyer.ID, 25, 15)
+			}
+		})
+	}
+}
+
+func requireFixtureAmount(t *testing.T, number json.Number) float64 {
+	amount, err := number.Float64()
+	assert.NoError(t, err)
+	return amount
+}
+
+func isFixtureRefundPOST(r *http.Request) bool {
+	return r.Method == http.MethodPost && (r.URL.Path == "/api/v1/pa/refunds/create" || r.URL.Path == "/v1/refunds")
+}
+
+func walletRealRefundAdminRoutes(t *testing.T, client *dbent.Client, users service.UserRepository, pay *service.PaymentService, payConfig *service.PaymentConfigService) (*gin.Engine, string, string, int64) {
+	t.Helper()
+	ctx := context.Background()
+	settings := NewSettingRepository(client)
+	sharedKey := "fixture-" + uuid.NewString()
+	oldKey, err := settings.GetValue(ctx, service.SettingKeyAdminAPIKey)
+	if err != nil {
+		require.ErrorIs(t, err, service.ErrSettingNotFound)
+		t.Cleanup(func() { _ = settings.Delete(ctx, service.SettingKeyAdminAPIKey) })
+	} else {
+		t.Cleanup(func() { _ = settings.Set(ctx, service.SettingKeyAdminAPIKey, oldKey) })
+	}
+	require.NoError(t, settings.Set(ctx, service.SettingKeyAdminAPIKey, sharedKey))
+	cfg := &config.Config{JWT: config.JWTConfig{Secret: "local-fixture-signing-secret", ExpireHour: 1}}
+	settingSvc := service.NewSettingService(settings, cfg)
+	actor := mustCreateUser(t, client, &service.User{Role: service.RoleAdmin, Status: service.StatusActive})
+	first, err := users.GetFirstAdmin(ctx)
+	require.NoError(t, err)
+	for _, id := range []int64{actor.ID, first.ID} {
+		_, err := settingSvc.AcceptAdminCompliance(ctx, service.AdminComplianceAcceptInput{
+			AdminUserID: id, Language: "en", Phrase: service.AdminComplianceAckPhraseEN,
+		})
+		require.NoError(t, err)
+	}
+	auth := service.NewAuthService(client, users, nil, nil, cfg, settingSvc, nil, nil, nil, nil, nil, nil, nil)
+	userSvc := service.NewUserService(users, nil, nil, nil)
+	token, err := auth.GenerateToken(ctx, actor)
+	require.NoError(t, err)
+	engine := gin.New()
+	routes.RegisterPaymentRoutes(engine.Group("/api/v1"), handler.NewPaymentHandler(pay, payConfig), nil, adminhandler.NewPaymentHandler(pay, payConfig),
+		middleware.NewJWTAuthMiddleware(auth, userSvc, settingSvc, nil),
+		middleware.NewAdminAuthMiddleware(auth, userSvc, settingSvc, nil),
+		middleware.AuditLogMiddleware(func(c *gin.Context) { c.Next() }), settingSvc,
+		middleware.NewPanelRateLimiter(integrationRedis, settingSvc), integrationRedis)
+	return engine, token, sharedKey, actor.ID
+}
+
+func runRefundAdminRoute(engine *gin.Engine, method, path, body, bearer, apiKey string) *httptest.ResponseRecorder {
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if apiKey != "" {
+		req.Header.Set("x-api-key", apiKey)
+	}
+	engine.ServeHTTP(recorder, req)
+	return recorder
+}

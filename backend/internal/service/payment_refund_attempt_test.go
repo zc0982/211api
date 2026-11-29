@@ -246,8 +246,12 @@ func TestSubscriptionWalletRefundLostAcknowledgementAndRestart(t *testing.T) {
 				require.ErrorContains(t, err, "local commit path unavailable")
 				failLocalWrite = false
 				state = OrderStatusRefunding
-				_, err = client.PaymentOrder.UpdateOneID(order.ID).SetUpdatedAt(time.Now().Add(-3 * time.Minute)).Save(ctx)
+				sent, err := client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
+					paymentauditlog.ActionHasPrefix(refundSubmissionAudit)).Only(ctx)
 				require.NoError(t, err)
+				require.NoError(t, client.PaymentAuditLog.DeleteOne(sent).Exec(ctx))
+				require.NoError(t, client.PaymentAuditLog.Create().SetOrderID(sent.OrderID).SetAction(sent.Action).
+					SetDetail(sent.Detail).SetOperator(sent.Operator).SetCreatedAt(time.Now().Add(-3*time.Minute)).Exec(ctx))
 			}
 			current := assertRefundAttemptAccounting(t, ctx, client, order.ID, state, 0, 8, 10, 0)
 			require.Equal(t, 16.0, current.RefundAmount)

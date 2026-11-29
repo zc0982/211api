@@ -17,12 +17,15 @@ import (
 )
 
 type ManualRefundDetails struct {
-	OrderID       int64  `json:"order_id"`
-	OrderNo       string `json:"order_no"`
-	TradeNo       string `json:"trade_no"`
-	AttemptID     string `json:"attempt_id"`
-	GatewayAmount string `json:"gateway_amount"`
-	Currency      string `json:"currency"`
+	OrderID           int64     `json:"order_id"`
+	OrderNo           string    `json:"order_no"`
+	TradeNo           string    `json:"trade_no"`
+	AttemptID         string    `json:"attempt_id"`
+	GatewayAmount     string    `json:"gateway_amount"`
+	Currency          string    `json:"currency"`
+	Provider          string    `json:"provider"`
+	SubmittedAt       time.Time `json:"submitted_at"`
+	MerchantReference string    `json:"merchant_reference,omitempty"`
 }
 
 type ManualRefundRequest struct {
@@ -32,21 +35,15 @@ type ManualRefundRequest struct {
 }
 
 type manualRefundVerification struct {
-	actorID  int64
-	outcome  string
-	evidence string
+	actorID           int64
+	outcome           string
+	evidence          string
+	merchantReference string
 }
 
 func (s *PaymentService) GetManualRefundDetails(ctx context.Context, orderID int64) (*ManualRefundDetails, error) {
-	plan, err := s.loadManualRefundPlan(ctx, orderID, "", false)
-	if err != nil {
-		return nil, err
-	}
-	return &ManualRefundDetails{
-		OrderID: orderID, OrderNo: plan.Order.OutTradeNo, TradeNo: plan.Order.PaymentTradeNo,
-		AttemptID: plan.refundAttemptID, GatewayAmount: formatGatewayRefundAmount(plan.GatewayAmount, plan.Order),
-		Currency: PaymentOrderCurrency(plan.Order),
-	}, nil
+	_, details, err := s.loadManualRefundPlan(ctx, orderID, "", false)
+	return details, err
 }
 
 func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actorID int64, req ManualRefundRequest) error {
@@ -63,11 +60,11 @@ func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actor
 	if req.Outcome != "success" && req.Outcome != "failed" {
 		return infraerrors.BadRequest("INVALID_REFUND_OUTCOME", "confirmed success or failure is required")
 	}
-	p, err := s.loadManualRefundPlan(ctx, orderID, req.AttemptID, true)
+	p, details, err := s.loadManualRefundPlan(ctx, orderID, req.AttemptID, true)
 	if err != nil {
 		return err
 	}
-	p.manualVerification = &manualRefundVerification{actorID: actorID, outcome: req.Outcome, evidence: evidence}
+	p.manualVerification = &manualRefundVerification{actorID: actorID, outcome: req.Outcome, evidence: evidence, merchantReference: details.MerchantReference}
 	if req.Outcome == "success" {
 		_, err := s.finalizePendingRefundSuccess(ctx, p)
 		return err
@@ -76,79 +73,122 @@ func (s *PaymentService) ResolveManualRefund(ctx context.Context, orderID, actor
 	return err
 }
 
-func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64, attemptID string, settle bool) (*RefundPlan, error) {
+func (s *PaymentService) loadManualRefundPlan(ctx context.Context, orderID int64, attemptID string, settle bool) (*RefundPlan, *ManualRefundDetails, error) {
 	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
 	if dbent.IsNotFound(err) {
-		return nil, infraerrors.NotFound("NOT_FOUND", "order not found")
+		return nil, nil, infraerrors.NotFound("NOT_FOUND", "order not found")
 	}
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if o.RefundAttemptID == "" || (attemptID != "" && o.RefundAttemptID != attemptID) {
-		return nil, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "refund attempt no longer belongs to this order")
+		return nil, nil, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "refund attempt no longer belongs to this order")
 	}
 	var auditAction string
 	switch o.Status {
 	case OrderStatusRefundPending:
 		auditAction = refundPendingAction(o.RefundAttemptID)
 	case OrderStatusRefunding:
-		if time.Since(o.UpdatedAt) < 2*time.Minute {
-			return nil, infraerrors.Conflict("REFUND_IN_PROGRESS", "refund submission is still in progress")
-		}
 		submitted, err := s.refundWasSubmitted(ctx, o)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if !submitted {
-			return nil, infraerrors.Conflict("REFUND_NOT_SUBMITTED", "resume the prepared refund before reconciliation")
+			return nil, nil, infraerrors.Conflict("REFUND_NOT_SUBMITTED", "resume the prepared refund before reconciliation")
 		}
 		auditAction = refundSubmissionAudit + o.RefundAttemptID
 	default:
-		return nil, infraerrors.Conflict("REFUND_ALREADY_RESOLVED", "refund attempt is no longer pending")
+		return nil, nil, infraerrors.Conflict("REFUND_ALREADY_RESOLVED", "refund attempt is no longer pending")
 	}
 	prov, err := s.getRefundProvider(ctx, o)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, ok := prov.(payment.RefundQueryProvider); ok {
-		return nil, infraerrors.BadRequest("REFUND_QUERY_AVAILABLE", "verify this refund using its gateway query")
+	if _, ok := prov.(payment.RefundQueryProvider); ok && prov.ProviderKey() != payment.TypeAirwallex && prov.ProviderKey() != payment.TypeStripe {
+		return nil, nil, infraerrors.BadRequest("REFUND_QUERY_AVAILABLE", "verify this refund using its gateway query")
 	}
 	if err := validateProviderSnapshotMetadata(o, prov.ProviderKey(), providerMerchantIdentityMetadata(prov)); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	detail, err := s.loadRefundAttemptDetail(ctx, o, auditAction)
+	sentAction := refundSubmissionAudit + o.RefundAttemptID
+	sent, err := s.loadRefundAttemptDetail(ctx, o, sentAction)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	detail := sent
+	if auditAction != sentAction {
+		detail, err = s.loadRefundAttemptDetail(ctx, o, auditAction)
+		if err != nil {
+			return nil, nil, err
+		}
+	} else if time.Since(sent.requestedAt) < refundSubmissionRecoveryWait {
+		return nil, nil, infraerrors.Conflict("REFUND_IN_PROGRESS", "refund submission is still in progress")
 	}
 	if o.Status == OrderStatusRefundPending && !detail.OutcomeUnknown {
-		return nil, infraerrors.Conflict("REFUND_OUTCOME_NOT_UNKNOWN", "this refund cannot be reconciled manually")
+		return nil, nil, infraerrors.Conflict("REFUND_OUTCOME_NOT_UNKNOWN", "this refund cannot be reconciled manually")
 	}
 	if detail.PriorOrder == nil || !detail.DurablePreparation || !detail.DeductionHeld {
-		return nil, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "refund preparation is incomplete")
-	}
-	if settle && o.Status == OrderStatusRefunding {
-		o, err = s.recoverSubmittedRefund(ctx, o)
-		if err != nil {
-			return nil, err
-		}
+		return nil, nil, infraerrors.Conflict("REFUND_ATTEMPT_MISMATCH", "refund preparation is incomplete")
 	}
 	p := s.refundFinalizePlan(o)
 	if err := verifyRefundAttemptAmounts(o, p, detail); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if detail.RefundID != "" {
+		return nil, nil, refundAlreadyObservedError()
+	}
+	if err := verifyRefundNotObserved(ctx, s.entClient, p); err != nil {
+		return nil, nil, err
+	}
+	// A credential rotation cannot open manual settlement while a process may
+	// still hold the credentials that were used to claim an automatic replay.
+	if deadline, _ := refundReplayDeadline(prov, sent); time.Now().Before(deadline) {
+		return nil, nil, infraerrors.Conflict("REFUND_REPLAY_AVAILABLE", "query the original refund attempt while gateway replay is available")
+	}
+	if settle && o.Status == OrderStatusRefunding {
+		o, err = s.recoverSubmittedRefund(ctx, o, sent)
+		if err != nil {
+			return nil, nil, err
+		}
+		p.Order = o
 	}
 	detail.applyTo(p)
-	return p, nil
+	details := &ManualRefundDetails{
+		OrderID: orderID, OrderNo: p.Order.OutTradeNo, TradeNo: p.Order.PaymentTradeNo,
+		AttemptID: p.refundAttemptID, GatewayAmount: formatGatewayRefundAmount(p.GatewayAmount, p.Order),
+		Currency: PaymentOrderCurrency(p.Order), Provider: prov.ProviderKey(), SubmittedAt: sent.requestedAt,
+	}
+	if ref, ok := prov.(payment.RefundMerchantReference); ok {
+		details.MerchantReference = ref.MerchantRefundReference(paymentRefundRequest(p))
+	}
+	return p, details, nil
+}
+
+func refundAlreadyObservedError() error {
+	return infraerrors.Conflict("REFUND_OUTCOME_NOT_UNKNOWN", "the gateway reported a refund for this attempt; use the gateway query")
+}
+
+func verifyRefundNotObserved(ctx context.Context, client *dbent.Client, p *RefundPlan) error {
+	observed, err := refundObservedID(ctx, client, p)
+	if err == nil && observed != "" {
+		return refundAlreadyObservedError()
+	}
+	return err
 }
 
 func writeManualRefundAudit(ctx context.Context, client *dbent.Client, p *RefundPlan) error {
 	if p.manualVerification == nil {
 		return nil
 	}
+	// The terminal transaction holds the order lock, also used to record gateway observations.
+	if err := verifyRefundNotObserved(ctx, client, p); err != nil {
+		return err
+	}
 	v := p.manualVerification
 	value, err := json.Marshal(map[string]any{
-		"attemptID": p.refundAttemptID, "outcome": v.outcome, "evidence": v.evidence,
+		"attemptID": p.refundAttemptID, "outcome": v.outcome, "evidence": v.evidence, "authMethod": AuditAuthMethodJWT,
 		"gatewayAmount": formatGatewayRefundAmount(p.GatewayAmount, p.Order), "currency": PaymentOrderCurrency(p.Order),
-		"orderNo": p.Order.OutTradeNo, "tradeNo": p.Order.PaymentTradeNo,
+		"orderNo": p.Order.OutTradeNo, "tradeNo": p.Order.PaymentTradeNo, "merchantReference": v.merchantReference,
 	})
 	if err != nil {
 		return err

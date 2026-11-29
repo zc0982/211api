@@ -226,11 +226,11 @@ func TestSubscriptionWalletGatewayThreeDecimalRequestLifecycle(t *testing.T) {
 			_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture_full","status":"SETTLED"}`)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds":
 			require.Equal(t, intentID, r.URL.Query().Get("payment_intent_id"))
-			status := "SUCCEEDED"
-			if queryCount.Add(1) == 1 {
-				status = "RECEIVED"
-			}
-			_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_other_attempt","request_id":"other","status":"SETTLED"},{"id":"rfd_fixture_partial","request_id":%q,"payment_intent_id":%q,"amount":0.100,"currency":"KWD","status":%q}],"has_more":false}`, requestIDs[0], intentID, status)
+			require.EqualValues(t, 1, queryCount.Add(1))
+			_, _ = fmt.Fprintf(w, `{"items":[{"id":"rfd_other_attempt","request_id":"other","status":"SETTLED"},{"id":"rfd_fixture_partial","request_id":%q,"payment_intent_id":%q,"amount":0.100,"currency":"KWD","status":"RECEIVED"}],"has_more":false}`, requestIDs[0], intentID)
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/pa/refunds/rfd_fixture_partial":
+			require.EqualValues(t, 2, queryCount.Add(1))
+			_, _ = fmt.Fprintf(w, `{"id":"rfd_fixture_partial","request_id":%q,"payment_intent_id":%q,"amount":0.100,"currency":"KWD","status":"SUCCEEDED"}`, requestIDs[0], intentID)
 		default:
 			t.Errorf("unexpected gateway request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
@@ -276,6 +276,22 @@ func TestSubscriptionWalletGatewayThreeDecimalRequestLifecycle(t *testing.T) {
 	entitlements, err := client.UserSubscription.Query().Where(usersubscription.UserIDEQ(buyer.ID), usersubscription.GroupIDEQ(plan.GroupID)).Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, entitlements)
+
+	stats, err := pay.GetDashboardStats(ctx, 30)
+	require.NoError(t, err)
+	require.Equal(t, 0.251, stats.TotalAmount["KWD"])
+	require.Equal(t, 0.251, stats.TodayAmount["KWD"])
+	require.Equal(t, 0.251, stats.AvgAmount["KWD"])
+	require.Equal(t, 0.251, stats.DailySeries[len(stats.DailySeries)-1].Amount["KWD"])
+	require.Equal(t, 0.251, stats.TopUsers["KWD"][0].Amount)
+	require.Condition(t, func() bool {
+		for _, method := range stats.PaymentMethods {
+			if method.Type == payment.TypeAirwallex {
+				return method.Amount["KWD"] == 0.251
+			}
+		}
+		return false
+	}, "Airwallex must show KWD 0.251 even when other currencies use the same provider")
 
 	refund, early, err := pay.PrepareRefund(ctx, stored.ID, 19.85, "partial fixture refund", false, false)
 	require.NoError(t, err)
@@ -464,6 +480,151 @@ func TestSubscriptionWalletCapturedFulfillmentFailureCanRetryOrRefund(t *testing
 			var rebateCount int
 			require.NoError(t, integrationDB.QueryRowContext(ctx, "SELECT COUNT(*) FROM user_affiliate_ledger WHERE source_order_id=$1", stored.ID).Scan(&rebateCount))
 			require.Equal(t, 1, rebateCount)
+		})
+	}
+}
+
+type checkoutSelectionBarrier struct {
+	payment.LoadBalancer
+	picks  atomic.Int32
+	ready  chan struct{}
+	resume chan struct{}
+}
+
+func (g *checkoutSelectionBarrier) SelectInstance(ctx context.Context, provider, method string, strategy payment.Strategy, amount float64) (*payment.InstanceSelection, error) {
+	selection, err := g.LoadBalancer.SelectInstance(ctx, provider, method, strategy, amount)
+	if err != nil || selection == nil || g.picks.Add(1) > 2 {
+		return selection, err
+	}
+	g.ready <- struct{}{}
+	select {
+	case <-g.resume:
+		return selection, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestSubscriptionWalletRechargeAndSubscriptionShareInstanceCapacity(t *testing.T) {
+	for _, limit := range []int{2, 0} {
+		t.Run(fmt.Sprintf("dailyLimit=%d", limit), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			client, recharge, _, users, plan := newWalletPaymentTest(t)
+			_, cfg := walletTestCheckoutService(t, client, users, "1", "0", nil)
+			groups := NewGroupRepository(client, integrationDB)
+			subs := service.NewSubscriptionService(groups, NewUserSubscriptionRepository(client), nil, client, nil)
+			t.Cleanup(subs.Stop)
+			barrier := &checkoutSelectionBarrier{
+				LoadBalancer: payment.NewDefaultLoadBalancer(client, nil),
+				ready:        make(chan struct{}, 2), resume: make(chan struct{}),
+			}
+			pay := service.NewPaymentService(client, payment.NewRegistry(), barrier, nil, subs, cfg, users, groups, nil)
+
+			var sends atomic.Int32
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				sends.Add(1)
+				_, _ = fmt.Fprint(w, `{"code":1,"trade_no":"capacity-fixture","qrcode":"https://example.test/local"}`)
+			}))
+			defer gateway.Close()
+			method := "fixture_shared"
+			inst, err := cfg.CreateProviderInstance(ctx, service.CreateProviderInstanceRequest{
+				ProviderKey: payment.TypeEasyPay, Name: "shared capacity", Enabled: true, SupportedTypes: []string{method},
+				PaymentMode: "qrcode", Limits: fmt.Sprintf(`{"fixture_shared":{"dailyLimit":%d}}`, limit),
+				Config: map[string]string{
+					"pid": "shared-capacity", "pkey": "local-fixture", "apiBase": gateway.URL,
+					"notifyUrl": gateway.URL, "returnUrl": gateway.URL,
+					"customMethods": `[{"type":"fixture_shared","upstreamType":"alipay","displayName":"Shared"}]`,
+				},
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = client.PaymentProviderInstance.DeleteOneID(inst.ID).Exec(context.Background()) })
+
+			buyer := creditCheckoutFixture(t, ctx, client, users, recharge, 18)
+			topper := mustCreateUser(t, client, &service.User{})
+			engine := gin.New()
+			h := handler.NewPaymentHandler(pay, cfg)
+			engine.POST("/api/v1/payment/orders", func(c *gin.Context) {
+				id, _ := strconv.ParseInt(c.GetHeader("X-Fixture-User"), 10, 64)
+				c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: id})
+				h.CreateOrder(c)
+			})
+			requests := []struct {
+				userID int64
+				data   handler.CreateOrderRequest
+			}{
+				{buyer.ID, handler.CreateOrderRequest{OrderType: payment.OrderTypeSubscription, PlanID: plan.ID, UseBalance: true, PaymentType: method}},
+				{topper.ID, handler.CreateOrderRequest{OrderType: payment.OrderTypeBalance, Amount: 2, PaymentType: method}},
+			}
+			responses := make(chan *httptest.ResponseRecorder, len(requests))
+			for _, request := range requests {
+				body, err := json.Marshal(request.data)
+				require.NoError(t, err)
+				go func() {
+					recorder := httptest.NewRecorder()
+					req := httptest.NewRequest(http.MethodPost, "/api/v1/payment/orders", strings.NewReader(string(body))).WithContext(ctx)
+					req.Header.Set("Content-Type", "application/json")
+					req.Header.Set("X-Fixture-User", strconv.FormatInt(request.userID, 10))
+					engine.ServeHTTP(recorder, req)
+					responses <- recorder
+				}()
+			}
+			for range 2 {
+				select {
+				case <-barrier.ready:
+				case <-ctx.Done():
+					t.Fatal("both checkout requests must select from the same unused capacity")
+				}
+			}
+			close(barrier.resume)
+			wantCodes := []int{http.StatusOK, http.StatusOK}
+			accepted := 2
+			if limit > 0 {
+				wantCodes[1] = http.StatusTooManyRequests
+				accepted = 1
+			}
+			codes := make([]int, 0, len(requests))
+			for range requests {
+				res := <-responses
+				if res.Code != http.StatusOK {
+					require.Contains(t, res.Body.String(), "NO_AVAILABLE_INSTANCE")
+				}
+				codes = append(codes, res.Code)
+			}
+			require.ElementsMatch(t, wantCodes, codes)
+			require.Equal(t, int32(accepted), sends.Load())
+			orders, err := client.PaymentOrder.Query().Where(paymentorder.ProviderInstanceIDEQ(strconv.FormatInt(inst.ID, 10))).All(ctx)
+			require.NoError(t, err)
+			require.Len(t, orders, accepted)
+			var mixedAccepted bool
+			var capacity float64
+			for _, order := range orders {
+				capacity += order.PayAmount
+				require.Equal(t, service.OrderStatusPending, order.Status)
+				if order.OrderType == payment.OrderTypeSubscription {
+					mixedAccepted = true
+					require.Equal(t, "FROZEN", order.BalanceStatus)
+					require.Equal(t, 18.0, order.BalanceAmount)
+				} else {
+					require.Equal(t, "NONE", order.BalanceStatus)
+				}
+			}
+			require.Equal(t, float64(accepted)*2, capacity)
+			stored, err := client.User.Get(ctx, buyer.ID)
+			require.NoError(t, err)
+			if mixedAccepted {
+				require.Equal(t, 18.0, stored.FrozenRechargedBalance)
+				assertCheckoutWallet(t, pay, buyer.ID, 10, 0)
+			} else {
+				require.Zero(t, stored.FrozenRechargedBalance)
+				assertCheckoutWallet(t, pay, buyer.ID, 28, 18)
+			}
+			assertCheckoutWallet(t, pay, topper.ID, 0, 0)
+			pure := creditCheckoutFixture(t, ctx, client, users, recharge, 20)
+			recorder, settled := submitWalletCheckout(t, pay, cfg, pure.ID, plan.ID, method, true, nil)
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+			require.Equal(t, "CAPTURED", settled.BalanceStatus)
+			require.Equal(t, int32(accepted), sends.Load())
 		})
 	}
 }

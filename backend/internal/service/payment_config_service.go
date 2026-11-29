@@ -132,15 +132,15 @@ type UpdatePaymentConfigRequest struct {
 
 // MethodLimits holds per-payment-type limits.
 type MethodLimits struct {
-	SubscriptionLimits     []payment.SubscriptionChannelLimits `json:"subscription_limits,omitempty"`
-	CurrencyFractionDigits int                                 `json:"currency_fraction_digits"`
-	PaymentType            string                              `json:"payment_type"`
-	DisplayName            string                              `json:"display_name,omitempty"`
-	Currency               string                              `json:"currency"`
-	FeeRate                float64                             `json:"fee_rate"`
-	DailyLimit             float64                             `json:"daily_limit"`
-	SingleMin              float64                             `json:"single_min"`
-	SingleMax              float64                             `json:"single_max"`
+	SubscriptionLimits     []payment.ChannelAvailability `json:"subscription_limits,omitempty"`
+	CurrencyFractionDigits int                           `json:"currency_fraction_digits"`
+	PaymentType            string                        `json:"payment_type"`
+	DisplayName            string                        `json:"display_name,omitempty"`
+	Currency               string                        `json:"currency"`
+	FeeRate                float64                       `json:"fee_rate"`
+	DailyLimit             float64                       `json:"daily_limit"`
+	SingleMin              float64                       `json:"single_min"`
+	SingleMax              float64                       `json:"single_max"`
 }
 
 // MethodLimitsResponse is the full response for the user-facing /limits API.

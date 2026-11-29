@@ -201,7 +201,8 @@ const form = reactive({
 // Only PARTIALLY_REFUNDED / REFUNDED have real refund amounts.
 const actuallyRefunded = computed(() => {
   if (!props.order) return 0
-  if ((props.order.balance_amount ?? 0) > 0) return props.order.settled_refund_amount ?? 0
+  if (props.order.settled_refund_amount !== undefined) return props.order.settled_refund_amount
+  if ((props.order.balance_amount ?? 0) > 0) return 0
   const s = props.order.status
   if (s === 'PARTIALLY_REFUNDED' || s === 'REFUNDED') return props.order.refund_amount || 0
   return 0

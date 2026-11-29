@@ -78,6 +78,7 @@ func walletAdminRefundRequest(pay *service.PaymentService, cfg *service.PaymentC
 		if role != "" {
 			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 37})
 			c.Set(string(middleware.ContextKeyUserRole), role)
+			c.Set("auth_method", service.AuditAuthMethodJWT)
 		}
 	}
 	engine := gin.New()
@@ -321,4 +322,59 @@ func TestSubscriptionWalletUnsentPreparationRecoversThroughNormalAdminRequest(t 
 			}
 		})
 	}
+}
+
+func TestSubscriptionWalletRechargeRequestRejectionRestoresOriginalPrincipal(t *testing.T) {
+	ctx := context.Background()
+	client, recharge, _, users, _ := newWalletPaymentTest(t)
+	pay, cfg := walletTestCheckoutService(t, client, users, "1", "0", nil)
+	buyer := mustCreateUser(t, client, &service.User{Balance: 20})
+	rechargeOrder := createWalletRechargeTestOrder(t, client, buyer, 50, 0, service.OrderStatusPaid)
+	require.NoError(t, recharge.ExecuteBalanceFulfillment(ctx, rechargeOrder.ID))
+
+	var gatewayCalls atomic.Int32
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "refund", r.URL.Query().Get("act"))
+		assert.NoError(t, r.ParseForm())
+		assert.Equal(t, "50.00", r.Form.Get("money"))
+		funded, err := client.User.Get(ctx, buyer.ID)
+		if assert.NoError(t, err) {
+			assert.Equal(t, 20.0, funded.Balance)
+			assert.Zero(t, funded.RechargedBalance)
+		}
+		gatewayCalls.Add(1)
+		_, _ = fmt.Fprint(w, `{"code":0,"msg":"merchant definitely rejected the refund"}`)
+	}))
+	defer gateway.Close()
+	inst, err := cfg.CreateProviderInstance(ctx, service.CreateProviderInstanceRequest{
+		ProviderKey: payment.TypeEasyPay, Name: "rejected refund", Enabled: true, RefundEnabled: true, SupportedTypes: []string{payment.TypeAlipay},
+		Config: map[string]string{"pid": "recharge-rejection", "pkey": "local-fixture", "apiBase": gateway.URL, "returnUrl": gateway.URL, "notifyUrl": gateway.URL},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = client.PaymentProviderInstance.DeleteOneID(inst.ID).Exec(ctx) })
+	_, err = client.PaymentOrder.UpdateOneID(rechargeOrder.ID).
+		SetProviderInstanceID(strconv.FormatInt(inst.ID, 10)).
+		SetProviderKey(payment.TypeEasyPay).SetPaymentTradeNo("paid-recharge-001").Save(ctx)
+	require.NoError(t, err)
+	assertCheckoutWallet(t, pay, buyer.ID, 70, 50)
+
+	path := fmt.Sprintf("/api/v1/admin/payment/orders/%d/refund", rechargeOrder.ID)
+	resp := walletAdminRefundRequest(pay, cfg, service.RoleAdmin, http.MethodPost, path, `{"amount":50,"reason":"fixture","deduct_balance":true}`)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	require.Contains(t, resp.Body.String(), "rolled back")
+	require.Equal(t, int32(1), gatewayCalls.Load())
+	assertCheckoutWallet(t, pay, buyer.ID, 70, 50)
+	stored, err := client.PaymentOrder.Get(ctx, rechargeOrder.ID)
+	require.NoError(t, err)
+	require.Equal(t, service.OrderStatusCompleted, stored.Status)
+	require.Zero(t, stored.RefundAmount)
+	require.Zero(t, stored.SettledRefundAmount)
+	require.Nil(t, stored.RefundAt)
+	audit, err := client.PaymentAuditLog.Query().Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(stored.ID, 10)),
+		paymentauditlog.ActionEQ("REFUND_REJECTED:"+stored.RefundAttemptID)).Only(ctx)
+	require.NoError(t, err)
+	require.Contains(t, audit.Detail, `"restoredPrincipal":50`)
+	user, err := client.User.Get(ctx, buyer.ID)
+	require.NoError(t, err)
+	require.Equal(t, 50.0, user.TotalRecharged)
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -330,6 +331,10 @@ func requireRefundReconciliationAdmin(c *gin.Context) (int64, bool) {
 	role, _ := middleware.GetUserRoleFromContext(c)
 	if role != service.RoleAdmin {
 		response.Forbidden(c, "administrator role required")
+		return 0, false
+	}
+	if c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		response.ErrorFrom(c, infraerrors.Forbidden("REFUND_RECONCILIATION_LOGIN_REQUIRED", "sign in as an administrator to reconcile a refund"))
 		return 0, false
 	}
 	return actor.UserID, true

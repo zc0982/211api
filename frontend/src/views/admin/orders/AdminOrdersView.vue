@@ -49,7 +49,7 @@
               <Icon name="refresh" size="sm" :class="refundQueryingIds.has(row.id) ? 'animate-spin' : ''" />
               {{ t(row.status === 'REFUNDING' ? 'payment.wallet.resumeRefundProcessing' : 'payment.admin.queryRefundStatus') }}
             </button>
-            <button v-else-if="row.status === 'COMPLETED' || row.status === 'PARTIALLY_REFUNDED' || isPaidFailedWalletOrder(row)" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
+            <button v-else-if="row.status === 'COMPLETED' || (row.status === 'PARTIALLY_REFUNDED' && row.order_type === 'subscription' && (row.settled_refund_amount ?? 0) > 0) || isPaidFailedWalletOrder(row)" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
               <Icon name="dollar" size="sm" />
               {{ t('payment.admin.refund') }}
             </button>
@@ -323,7 +323,7 @@ async function handleQueryRefund(order: PaymentOrder) {
 }
 
 function canReconcileRefund(order: PaymentOrder): boolean {
-  return order.provider_key === 'easypay' && !!order.refund_attempt_id &&
+  return ['easypay', 'airwallex', 'stripe'].includes(order.provider_key ?? '') && !!order.refund_attempt_id &&
     (order.status === 'REFUND_PENDING' || order.status === 'REFUNDING')
 }
 
@@ -333,7 +333,7 @@ async function openRefundReconciliation(order: PaymentOrder) {
   try {
     reconcileDetails.value = (await adminPaymentAPI.getRefundReconciliation(order.id)).data
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'payment.wallet', t('common.error')))
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
   } finally {
     reconcileLoading.value = false
   }
@@ -348,7 +348,7 @@ async function resolveRefundReconciliation(request: RefundReconciliationRequest)
     appStore.showSuccess(t('payment.wallet.reconcileSaved'))
     await loadOrders()
   } catch (err: unknown) {
-    appStore.showError(extractI18nErrorMessage(err, t, 'payment.wallet', t('common.error')))
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
     await loadOrders()
   } finally {
     reconcileSubmitting.value = false

@@ -50,7 +50,7 @@ func (s *PaymentConfigService) getAvailableMethodLimits(ctx context.Context, off
 		ml.Currency = currency
 		ml.CurrencyFractionDigits = payment.CurrencyMaxFractionDigits(currency)
 		for _, instance := range insts {
-			ml.SubscriptionLimits = append(ml.SubscriptionLimits, payment.ProviderSubscriptionChannelLimits(instance, pt, usage[fmt.Sprint(instance.ID)]))
+			ml.SubscriptionLimits = append(ml.SubscriptionLimits, payment.ProviderChannelAvailability(instance, pt, usage[fmt.Sprint(instance.ID)]))
 		}
 		resp.Methods[ml.PaymentType] = ml
 	}
