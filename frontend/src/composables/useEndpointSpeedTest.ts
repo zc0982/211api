@@ -5,15 +5,32 @@ const TIMEOUT_MS = 6000
 const PANEL_HOST = 'www.211api.com'
 const EDGE_HOST = 'go.211api.com'
 
+export type ProbeType = 'health' | 'models'
 export type ProbeError = 'invalidUrl' | 'privateAddress' | 'mixedContent' | 'timeout' | 'unavailable' | 'redirected'
 export type EndpointSpeedState =
-  | { kind: 'testing' }
-  | { kind: 'response'; ms: number; status: number }
-  | { kind: 'error'; reason: ProbeError }
+  | { kind: 'testing'; endpoint: string }
+  | { kind: 'response'; endpoint: string; ms: number; status: number; probeType: ProbeType }
+  | { kind: 'error'; endpoint: string; reason: ProbeError }
 
 export interface SpeedTestTarget {
   key?: string
   endpoint: string
+}
+
+export function buildEndpointRowKeys<T extends { name: string; endpoint: string; isDefault?: boolean }>(
+  items: readonly T[]
+): Array<T & { key: string }> {
+  const seen = new Map<string, number>()
+  return items.map((item) => {
+    const role = item.isDefault ? 'default' : 'custom'
+    const baseKey = JSON.stringify([role, item.name, item.endpoint])
+    const occurrence = seen.get(baseKey) ?? 0
+    seen.set(baseKey, occurrence + 1)
+    return {
+      ...item,
+      key: JSON.stringify([role, item.name, item.endpoint, occurrence]),
+    }
+  })
 }
 
 function isPublicHost(hostname: string): boolean {
@@ -30,7 +47,7 @@ function isPublicHost(hostname: string): boolean {
   return host.includes('.') && host !== 'home.arpa' && !/\.(localhost|local|internal|lan|home\.arpa)$/.test(host)
 }
 
-function probeTarget(endpoint: string): URL | ProbeError {
+function probeTarget(endpoint: string): { url: URL; probeType: ProbeType } | ProbeError {
   const sanitized = sanitizeUrl(endpoint)
   if (!sanitized) return 'invalidUrl'
   const url = new URL(sanitized)
@@ -38,19 +55,22 @@ function probeTarget(endpoint: string): URL | ProbeError {
 
   const path = url.pathname.replace(/\/+$/, '')
   const isBuiltIn = !url.port && ['211api.com', PANEL_HOST, EDGE_HOST].includes(url.hostname)
+  let probeType: ProbeType
   if (isBuiltIn && ['', '/v1', '/v1beta', '/health'].includes(path)) {
     url.protocol = 'https:'
     if (url.hostname === '211api.com') url.hostname = PANEL_HOST
     url.pathname = '/health'
+    probeType = 'health'
   } else {
     url.pathname = path.endsWith('/models') ? path : `${path || '/v1'}/models`
+    probeType = 'models'
   }
 
   if (url.origin !== window.location.origin && !isPublicHost(url.hostname)) return 'privateAddress'
   if (window.location.protocol === 'https:' && url.protocol !== 'https:') return 'mixedContent'
   url.search = ''
   url.hash = ''
-  return url
+  return { url, probeType }
 }
 
 function targetKey(target: SpeedTestTarget): string {
@@ -59,9 +79,13 @@ function targetKey(target: SpeedTestTarget): string {
 
 export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]) {
   const results = reactive(new Map<string, EndpointSpeedState>())
-  const active = new Map<string, { controller: AbortController; promise: Promise<void> }>()
+  const active = new Map<string, { controller: AbortController; endpoint: string; promise: Promise<void> }>()
   const batchRunning = ref(false)
   let batchToken = 0
+
+  function currentTargetMatches(key: string, endpoint: string): boolean {
+    return endpoints().some((item) => targetKey(item) === key && item.endpoint === endpoint)
+  }
 
   function cancelKey(key: string) {
     const probe = active.get(key)
@@ -79,15 +103,23 @@ export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]
     }
   }
 
-  watch(() => endpoints().map(targetKey), (keys) => {
-    const keySet = new Set(keys)
-    for (const key of [...active.keys()]) {
-      if (!keySet.has(key)) cancelKey(key)
-    }
-    for (const key of [...results.keys()]) {
-      if (!keySet.has(key)) results.delete(key)
-    }
-  }, { flush: 'sync' })
+  watch(
+    () => endpoints().map((item) => [targetKey(item), item.endpoint] as const),
+    (entries) => {
+      const currentMap = new Map(entries)
+      for (const [key, probe] of [...active.entries()]) {
+        if (!currentMap.has(key) || currentMap.get(key) !== probe.endpoint) {
+          cancelKey(key)
+        }
+      }
+      for (const [key, state] of [...results.entries()]) {
+        if (!currentMap.has(key) || currentMap.get(key) !== state.endpoint) {
+          results.delete(key)
+        }
+      }
+    },
+    { flush: 'sync' },
+  )
   onBeforeUnmount(cancelAll)
 
   function test(keyOrEndpoint: string, endpointOverride?: string): Promise<void> {
@@ -96,23 +128,28 @@ export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]
     const endpoint = endpointOverride ?? matched?.endpoint ?? keyOrEndpoint
 
     const existing = active.get(key)
-    if (existing) return existing.promise
+    if (existing) {
+      if (existing.endpoint === endpoint) return existing.promise
+      cancelKey(key)
+    }
 
-    const url = probeTarget(endpoint)
-    if (typeof url === 'string') {
-      results.set(key, { kind: 'error', reason: url })
+    const target = probeTarget(endpoint)
+    if (typeof target === 'string') {
+      if (currentTargetMatches(key, endpoint)) {
+        results.set(key, { kind: 'error', endpoint, reason: target })
+      }
       return Promise.resolve()
     }
 
     const controller = new AbortController()
-    const probe = { controller, promise: Promise.resolve() }
+    const probe = { controller, endpoint, promise: Promise.resolve() }
     const promise = (async () => {
       const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
       const start = performance.now()
       try {
         // A redirect can lead to a different origin or a URL with credentials or
         // query parameters. Only measure a response from the selected target.
-        const response = await fetch(url.href, {
+        const response = await fetch(target.url.href, {
           method: 'GET',
           mode: 'cors',
           credentials: 'omit',
@@ -123,17 +160,17 @@ export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]
         })
         const ms = Math.max(1, Math.round(performance.now() - start))
         void response.body?.cancel().catch(() => { /* The connection may already be closed. */ })
-        if (active.get(key) !== probe) return
+        if (active.get(key) !== probe || !currentTargetMatches(key, endpoint)) return
         if (response.type === 'opaqueredirect') {
-          results.set(key, { kind: 'error', reason: 'redirected' })
+          results.set(key, { kind: 'error', endpoint, reason: 'redirected' })
         } else if (response.status > 0) {
-          results.set(key, { kind: 'response', ms, status: response.status })
+          results.set(key, { kind: 'response', endpoint, ms, status: response.status, probeType: target.probeType })
         } else {
-          results.set(key, { kind: 'error', reason: 'unavailable' })
+          results.set(key, { kind: 'error', endpoint, reason: 'unavailable' })
         }
       } catch {
-        if (active.get(key) !== probe) return
-        results.set(key, { kind: 'error', reason: controller.signal.aborted ? 'timeout' : 'unavailable' })
+        if (active.get(key) !== probe || !currentTargetMatches(key, endpoint)) return
+        results.set(key, { kind: 'error', endpoint, reason: controller.signal.aborted ? 'timeout' : 'unavailable' })
       } finally {
         window.clearTimeout(timer)
         if (active.get(key) === probe) active.delete(key)
@@ -142,7 +179,7 @@ export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]
 
     probe.promise = promise
     active.set(key, probe)
-    results.set(key, { kind: 'testing' })
+    results.set(key, { kind: 'testing', endpoint })
     return promise
   }
 
@@ -162,12 +199,18 @@ export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]
   }
 
   const isTestingAny = computed(() =>
-    endpoints().some((item) => results.get(targetKey(item))?.kind === 'testing')
+    endpoints().some((item) => {
+      const state = results.get(targetKey(item))
+      return state?.kind === 'testing' && state.endpoint === item.endpoint
+    })
   )
   const isTestingAll = computed(() => {
     const list = endpoints()
     if (!list.length) return false
-    return batchRunning.value || list.every((item) => results.get(targetKey(item))?.kind === 'testing')
+    return batchRunning.value || list.every((item) => {
+      const state = results.get(targetKey(item))
+      return state?.kind === 'testing' && state.endpoint === item.endpoint
+    })
   })
 
   return { results, test, testAll, isTestingAny, isTestingAll }

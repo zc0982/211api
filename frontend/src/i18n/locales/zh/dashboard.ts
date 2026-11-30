@@ -136,6 +136,7 @@ export default {
       timeout: '超时',
       failed: '失败',
       retry: '重试',
+      authRequiredHint: '已响应，需 API Key 鉴权',
       errorBadge: {
         timeout: '超时',
         unavailable: '无法连接',

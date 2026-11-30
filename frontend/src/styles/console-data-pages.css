@@ -371,7 +371,6 @@
   height: 28px;
   min-height: 22px;
   min-width: 0;
-  overflow: hidden;
 }
 .console-endpoint-name {
   flex: 0 1 auto;
@@ -450,7 +449,7 @@
   transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
 }
 .console-endpoint-bolt:hover:not(:disabled) { background: #e8f0fc; color: #2f5fd0; }
-.console-endpoint-bolt:focus-visible { outline: 2px solid #2f5fd0; outline-offset: 1px; }
+.console-endpoint-bolt:focus-visible { outline: 2px solid #2f5fd0; outline-offset: -2px; }
 .console-endpoint-bolt:disabled { opacity: 0.4; cursor: not-allowed; }
 .dark .console-endpoint-bolt { color: #7f8ca5; }
 .dark .console-endpoint-bolt:hover:not(:disabled) { background: #15223f; color: #7aa2ff; }
@@ -462,7 +461,6 @@
   gap: 4px;
   height: 28px;
   min-width: 0;
-  overflow: hidden;
 }
 .console-endpoint-url {
   flex: 0 1 auto;
@@ -494,7 +492,7 @@
   transition: background-color 0.15s ease, color 0.15s ease;
 }
 .console-endpoint-copy-btn:hover { background: #e8f0fc; color: #2f5fd0; }
-.console-endpoint-copy-btn:focus-visible { outline: 2px solid #2f5fd0; outline-offset: 1px; }
+.console-endpoint-copy-btn:focus-visible { outline: 2px solid #2f5fd0; outline-offset: -2px; }
 .console-endpoint-copy-btn.is-copied { color: #137a52; }
 .dark .console-endpoint-copy-btn { color: #7f8ca5; }
 .dark .console-endpoint-copy-btn:hover { background: #15223f; color: #7aa2ff; }

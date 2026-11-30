@@ -58,24 +58,24 @@
           <span v-if="item.isDefault" class="console-endpoint-default">{{ t('keys.endpoints.default') }}</span>
 
           <span
-            v-if="isFailure(stateOf(item.key))"
+            v-if="isFailure(stateOf(item))"
             class="badge badge-warning console-endpoint-error-badge"
-            :title="probeSummary(stateOf(item.key))"
+            :title="probeSummary(stateOf(item))"
             data-test="endpoint-speed-status"
-          >{{ failureBadgeLabel(stateOf(item.key)) }}</span>
+          >{{ failureBadgeLabel(stateOf(item)) }}</span>
           <span
             v-else
             class="console-endpoint-latency"
-            :title="probeSummary(stateOf(item.key)) || undefined"
+            :title="probeSummary(stateOf(item)) || undefined"
             data-test="endpoint-speed-status"
-          >{{ latencyText(stateOf(item.key)) }}</span>
+          >{{ latencyText(stateOf(item)) }}</span>
 
           <button
             type="button"
             class="console-endpoint-bolt"
-            :title="boltTooltip(item.key)"
-            :aria-label="`${boltTooltip(item.key)} ${item.name} ${item.endpoint}`"
-            :disabled="stateOf(item.key)?.kind === 'testing'"
+            :title="boltTooltip(item)"
+            :aria-label="`${boltTooltip(item)} ${item.name} ${item.endpoint}`"
+            :disabled="stateOf(item)?.kind === 'testing'"
             data-test="endpoint-speed-test"
             @click="test(item.key, item.endpoint)"
           >
@@ -155,12 +155,12 @@
         </div>
 
         <p
-          v-if="isFailure(stateOf(item.key))"
+          v-if="visibleHint(stateOf(item))"
           class="console-endpoint-hint"
           data-test="endpoint-speed-hint"
-        >{{ probeSummary(stateOf(item.key)) }}</p>
+        >{{ visibleHint(stateOf(item)) }}</p>
 
-        <EndpointSpeedResult class="sr-only" :result="stateOf(item.key)" />
+        <EndpointSpeedResult class="sr-only" :result="stateOf(item)" />
       </li>
     </ul>
   </section>
@@ -171,7 +171,11 @@ import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import EndpointSpeedResult from '@/components/keys/EndpointSpeedResult.vue'
 import { useClipboard } from '@/composables/useClipboard'
-import { useEndpointSpeedTest, type EndpointSpeedState } from '@/composables/useEndpointSpeedTest'
+import {
+  buildEndpointRowKeys,
+  useEndpointSpeedTest,
+  type EndpointSpeedState,
+} from '@/composables/useEndpointSpeedTest'
 import type { CustomEndpoint } from '@/types'
 
 const props = defineProps<{
@@ -186,10 +190,9 @@ const copiedKey = ref<string | null>(null)
 let resetTimer: number | undefined
 
 const endpoints = computed(() => {
-  const items: Array<{ key: string; name: string; endpoint: string; description: string; isDefault: boolean }> = []
+  const items: Array<{ name: string; endpoint: string; description: string; isDefault: boolean }> = []
   if (props.apiBaseUrl) {
     items.push({
-      key: `default:${props.apiBaseUrl}`,
       name: t('keys.endpoints.primary'),
       endpoint: props.apiBaseUrl,
       description: '',
@@ -198,42 +201,48 @@ const endpoints = computed(() => {
   }
   for (const [index, ep] of props.customEndpoints.entries()) {
     items.push({
-      key: `custom:${index}:${ep.name}:${ep.endpoint}`,
       name: ep.name || t('keys.endpoints.fallbackName', { index: index + 1 }),
       endpoint: ep.endpoint,
       description: ep.description || '',
       isDefault: false,
     })
   }
-  return items
+  return buildEndpointRowKeys(items)
 })
 
 const { results, test, testAll, isTestingAll } = useEndpointSpeedTest(() => endpoints.value)
 
-function stateOf(key: string): EndpointSpeedState | undefined {
-  return results.get(key)
+function stateOf(item: { key: string; endpoint: string }): EndpointSpeedState | undefined {
+  const state = results.get(item.key)
+  return state && state.endpoint === item.endpoint ? state : undefined
 }
 
 function isSuccessResponse(result: EndpointSpeedState | undefined): boolean {
   return result?.kind === 'response' && result.status >= 200 && result.status < 300
 }
 
+function isAuthResponded(result: EndpointSpeedState | undefined): boolean {
+  return result?.kind === 'response' && result.probeType === 'models' && result.status === 401
+}
+
 function isFailure(result: EndpointSpeedState | undefined): boolean {
   if (!result) return false
   if (result.kind === 'error') return true
-  return result.kind === 'response' && !isSuccessResponse(result)
+  return result.kind === 'response' && !isSuccessResponse(result) && !isAuthResponded(result)
 }
 
 function latencyText(result: EndpointSpeedState | undefined): string {
   if (!result) return '—'
   if (result.kind === 'testing') return t('keys.endpoints.testing')
-  if (result.kind === 'response' && isSuccessResponse(result)) return `${result.ms} ms`
+  if (result.kind === 'response' && (isSuccessResponse(result) || isAuthResponded(result))) {
+    return `${result.ms} ms`
+  }
   return ''
 }
 
 function failureBadgeLabel(result: EndpointSpeedState | undefined): string {
   if (!result) return ''
-  if (result.kind === 'response' && !isSuccessResponse(result)) {
+  if (result.kind === 'response' && isFailure(result)) {
     return `HTTP ${result.status}`
   }
   if (result.kind === 'error') {
@@ -242,10 +251,16 @@ function failureBadgeLabel(result: EndpointSpeedState | undefined): string {
   return ''
 }
 
-function boltTooltip(key: string): string {
-  return isFailure(stateOf(key))
+function boltTooltip(item: { key: string; endpoint: string }): string {
+  return isFailure(stateOf(item))
     ? t('keys.endpoints.retry')
     : t('keys.endpoints.speedTest')
+}
+
+function visibleHint(result: EndpointSpeedState | undefined): string {
+  if (isAuthResponded(result)) return t('keys.endpoints.authRequiredHint')
+  if (isFailure(result)) return probeSummary(result)
+  return ''
 }
 
 function probeSummary(result: EndpointSpeedState | undefined): string {

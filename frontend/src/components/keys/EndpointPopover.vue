@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import EndpointSpeedResult from './EndpointSpeedResult.vue'
 import { useClipboard } from '@/composables/useClipboard'
-import { useEndpointSpeedTest } from '@/composables/useEndpointSpeedTest'
+import { buildEndpointRowKeys, useEndpointSpeedTest } from '@/composables/useEndpointSpeedTest'
 import type { CustomEndpoint } from '@/types'
 
 const props = defineProps<{
@@ -18,26 +18,29 @@ const copiedKey = ref<string | null>(null)
 let copiedResetTimer: number | undefined
 
 const allEndpoints = computed(() => {
-  const items: Array<{ key: string; name: string; endpoint: string; description: string; isDefault: boolean }> = []
+  const items: Array<{ name: string; endpoint: string; description: string; isDefault: boolean }> = []
   if (props.apiBaseUrl) {
     items.push({
-      key: `default:${props.apiBaseUrl}`,
       name: t('keys.endpoints.title'),
       endpoint: props.apiBaseUrl,
       description: '',
       isDefault: true,
     })
   }
-  for (const [index, ep] of props.customEndpoints.entries()) {
+  for (const ep of props.customEndpoints) {
     items.push({
-      key: `custom:${index}:${ep.name}:${ep.endpoint}`,
       ...ep,
       isDefault: false,
     })
   }
-  return items
+  return buildEndpointRowKeys(items)
 })
 const { results, test } = useEndpointSpeedTest(() => allEndpoints.value)
+
+function stateOf(item: { key: string; endpoint: string }) {
+  const state = results.get(item.key)
+  return state && state.endpoint === item.endpoint ? state : undefined
+}
 
 async function copy(key: string, url: string) {
   const success = await copyToClipboard(url, t('keys.endpoints.copied'))
@@ -117,7 +120,7 @@ onBeforeUnmount(() => {
           :class="copiedKey === item.key
             ? 'text-emerald-500 dark:text-emerald-400'
             : 'text-gray-400 hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400'"
-          :aria-label="tooltipHint(item.key)"
+          :aria-label="`${tooltipHint(item.key)} ${item.name} ${item.endpoint}`"
           @click="copy(item.key, item.endpoint)"
         >
           <svg v-if="copiedKey === item.key" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
@@ -133,7 +136,7 @@ onBeforeUnmount(() => {
           class="rounded p-0.5 text-gray-400 transition-colors hover:text-amber-500 disabled:opacity-60 dark:text-gray-500 dark:hover:text-amber-400"
           :title="t('keys.endpoints.speedTest')"
           :aria-label="`${t('keys.endpoints.speedTest')} ${item.name} ${item.endpoint}`"
-          :disabled="results.get(item.key)?.kind === 'testing'"
+          :disabled="stateOf(item)?.kind === 'testing'"
           @click="test(item.key, item.endpoint)"
         >
           <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -143,7 +146,7 @@ onBeforeUnmount(() => {
       </div>
       <EndpointSpeedResult
         class="text-gray-600 dark:text-gray-300"
-        :result="results.get(item.key)"
+        :result="stateOf(item)"
       />
     </div>
   </div>

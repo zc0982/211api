@@ -136,6 +136,7 @@ export default {
       timeout: 'Timeout',
       failed: 'Failed',
       retry: 'Retry',
+      authRequiredHint: 'Responded; API key authentication required',
       errorBadge: {
         timeout: 'Timeout',
         unavailable: 'Unavailable',
