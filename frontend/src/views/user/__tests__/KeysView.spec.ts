@@ -757,7 +757,8 @@ describe('user KeysView column settings', () => {
 
       const bar = wrapper.get('.console-endpoint-bar')
       expect(bar.text()).toContain('keys.endpoints.description')
-      expect(bar.get('[data-test="endpoint-speed-test"]').text()).toContain('keys.endpoints.speedTest')
+      expect(bar.get('button[data-test="endpoint-speed-test"]').text()).toContain('keys.endpoints.speedTest')
+      expect(bar.find('a[href*="tcptest"]').exists()).toBe(false)
       const copy = bar.get('[data-test="endpoint-copy"]')
       expect(copy.text()).toContain('common.copy')
       await copy.trigger('click')

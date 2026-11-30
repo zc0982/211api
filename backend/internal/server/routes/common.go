@@ -6,10 +6,22 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const endpointSpeedTestHost = "go.211api.com"
+const endpointSpeedTestOrigin = "https://www.211api.com"
+
 // RegisterCommonRoutes 注册通用路由（健康检查、状态等）
 func RegisterCommonRoutes(r *gin.Engine) {
 	// 健康检查
 	r.GET("/health", func(c *gin.Context) {
+		// The browser on the production panel can time the existing anonymous
+		// health check on the Go line. The gateway uses its regular CORS policy.
+		if c.Request.Host == endpointSpeedTestHost {
+			c.Writer.Header().Add("Vary", "Origin")
+			if c.GetHeader("Origin") == endpointSpeedTestOrigin {
+				c.Header("Access-Control-Allow-Origin", endpointSpeedTestOrigin)
+				c.Writer.Header().Del("Access-Control-Allow-Credentials")
+			}
+		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
 	})
 

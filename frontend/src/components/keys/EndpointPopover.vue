@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import EndpointSpeedResult from './EndpointSpeedResult.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { useEndpointSpeedTest } from '@/composables/useEndpointSpeedTest'
 import type { CustomEndpoint } from '@/types'
 
 const props = defineProps<{
@@ -30,6 +32,7 @@ const allEndpoints = computed(() => {
   }
   return items
 })
+const { results, test } = useEndpointSpeedTest(() => allEndpoints.value)
 
 async function copy(url: string) {
   const success = await copyToClipboard(url, t('keys.endpoints.copied'))
@@ -52,10 +55,6 @@ function tooltipHint(endpoint: string): string {
     : t('keys.endpoints.clickToCopy')
 }
 
-function speedTestUrl(endpoint: string): string {
-  return `https://www.tcptest.cn/http/${encodeURIComponent(endpoint)}`
-}
-
 onBeforeUnmount(() => {
   if (copiedResetTimer !== undefined) {
     window.clearTimeout(copiedResetTimer)
@@ -68,7 +67,7 @@ onBeforeUnmount(() => {
     <div
       v-for="(item, index) in allEndpoints"
       :key="index"
-      class="flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs transition-colors hover:border-primary-200 dark:border-dark-600 dark:bg-dark-800 dark:hover:border-primary-700"
+      class="flex flex-wrap items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs transition-colors hover:border-primary-200 dark:border-dark-600 dark:bg-dark-800 dark:hover:border-primary-700"
     >
       <span class="font-medium text-gray-600 dark:text-gray-300">{{ item.name }}</span>
       <span
@@ -124,18 +123,23 @@ onBeforeUnmount(() => {
           </svg>
         </button>
 
-        <a
-          :href="speedTestUrl(item.endpoint)"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="rounded p-0.5 text-gray-400 transition-colors hover:text-amber-500 dark:text-gray-500 dark:hover:text-amber-400"
+        <button
+          type="button"
+          class="rounded p-0.5 text-gray-400 transition-colors hover:text-amber-500 disabled:opacity-60 dark:text-gray-500 dark:hover:text-amber-400"
           :title="t('keys.endpoints.speedTest')"
+          :aria-label="`${t('keys.endpoints.speedTest')} ${item.endpoint}`"
+          :disabled="results.get(item.endpoint)?.kind === 'testing'"
+          @click="test(item.endpoint)"
         >
           <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
           </svg>
-        </a>
+        </button>
       </div>
+      <EndpointSpeedResult
+        class="text-gray-600 dark:text-gray-300"
+        :result="results.get(item.endpoint)"
+      />
     </div>
   </div>
 </template>
