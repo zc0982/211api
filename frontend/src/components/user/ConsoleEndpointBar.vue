@@ -258,7 +258,9 @@ function boltTooltip(item: { key: string; endpoint: string }): string {
 }
 
 function visibleHint(result: EndpointSpeedState | undefined): string {
-  if (isAuthResponded(result)) return t('keys.endpoints.authRequiredHint')
+  if (result?.kind === 'response' && isAuthResponded(result)) {
+    return t(result.apiKeyRequired ? 'keys.endpoints.authRequiredHint' : 'keys.endpoints.unauthorizedHint')
+  }
   if (isFailure(result)) return probeSummary(result)
   return ''
 }

@@ -9,7 +9,7 @@ export type ProbeType = 'health' | 'models'
 export type ProbeError = 'invalidUrl' | 'privateAddress' | 'mixedContent' | 'timeout' | 'unavailable' | 'redirected'
 export type EndpointSpeedState =
   | { kind: 'testing'; endpoint: string }
-  | { kind: 'response'; endpoint: string; ms: number; status: number; probeType: ProbeType }
+  | { kind: 'response'; endpoint: string; ms: number; status: number; probeType: ProbeType; apiKeyRequired?: true }
   | { kind: 'error'; endpoint: string; reason: ProbeError }
 
 export interface SpeedTestTarget {
@@ -75,6 +75,16 @@ function probeTarget(endpoint: string): { url: URL; probeType: ProbeType } | Pro
 
 function targetKey(target: SpeedTestTarget): string {
   return target.key ?? target.endpoint
+}
+
+async function hasMissingApiKeyCode(response: Response): Promise<boolean> {
+  try {
+    const body: unknown = await response.json()
+    return body !== null && typeof body === 'object' && 'code' in body && body.code === 'API_KEY_REQUIRED'
+  } catch {
+    // A 401 still counts as a response when its body is invalid or unreadable.
+    return false
+  }
 }
 
 export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]) {
@@ -159,12 +169,20 @@ export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]
           signal: controller.signal,
         })
         const ms = Math.max(1, Math.round(performance.now() - start))
-        void response.body?.cancel().catch(() => { /* The connection may already be closed. */ })
+        const inspectAuthBody = target.probeType === 'models' && response.status === 401 && !controller.signal.aborted
+        // The fetch signal also aborts body consumption at the original deadline.
+        const apiKeyRequired = inspectAuthBody && await hasMissingApiKeyCode(response)
+        if (!inspectAuthBody) {
+          void response.body?.cancel().catch(() => { /* The connection may already be closed. */ })
+        }
         if (active.get(key) !== probe || !currentTargetMatches(key, endpoint)) return
         if (response.type === 'opaqueredirect') {
           results.set(key, { kind: 'error', endpoint, reason: 'redirected' })
         } else if (response.status > 0) {
-          results.set(key, { kind: 'response', endpoint, ms, status: response.status, probeType: target.probeType })
+          results.set(key, {
+            kind: 'response', endpoint, ms, status: response.status, probeType: target.probeType,
+            ...(apiKeyRequired && !controller.signal.aborted ? { apiKeyRequired: true } : {}),
+          })
         } else {
           results.set(key, { kind: 'error', endpoint, reason: 'unavailable' })
         }

@@ -137,6 +137,7 @@ export default {
       failed: '失败',
       retry: '重试',
       authRequiredHint: '已响应，需 API Key 鉴权',
+      unauthorizedHint: '已响应，HTTP 401（鉴权未通过）',
       errorBadge: {
         timeout: '超时',
         unavailable: '无法连接',

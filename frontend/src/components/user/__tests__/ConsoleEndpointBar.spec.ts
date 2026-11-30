@@ -27,6 +27,10 @@ const probeHint = '[data-test="endpoint-speed-hint"]'
 const probeResult = '[data-test="endpoint-speed-result"]'
 const copyButton = 'button[data-test="endpoint-copy"]'
 const columnSelector = '[data-test="endpoint-column"]'
+const gatewayMissingKey = {
+  code: 'API_KEY_REQUIRED',
+  message: 'API key is required in Authorization header (Bearer scheme), x-api-key header, or x-goog-api-key header',
+}
 
 describe('ConsoleEndpointBar', () => {
   let wrapper: VueWrapper | undefined
@@ -133,8 +137,21 @@ describe('ConsoleEndpointBar', () => {
     expect(page.get(probeResult).text()).toBe(`keys.endpoints.probe.response ${status}`)
   })
 
-  it('treats 401 on compatible /models probe as responded (latency + gray auth hint, not failure)', async () => {
-    fetchProbe.mockResolvedValueOnce(new Response(null, { status: 401 }))
+  it.each([
+    ['gateway missing-key JSON', () => Response.json(gatewayMissingKey, { status: 401 }), 'authRequiredHint'],
+    ['different code', () => Response.json({ code: 'API_KEY_DISABLED' }, { status: 401 }), 'unauthorizedHint'],
+    ['missing code', () => Response.json({ message: 'Auth required' }, { status: 401 }), 'unauthorizedHint'],
+    ['empty body', () => new Response(null, { status: 401 }), 'unauthorizedHint'],
+    ['malformed JSON', () => new Response('{"code":"API_KEY_REQUIRED"', { status: 401 }), 'unauthorizedHint'],
+    ['unreadable body', () => new Response(new ReadableStream({
+      start(stream) { stream.error(new TypeError('Body read failed')) },
+    }), { status: 401 }), 'unauthorizedHint'],
+    ['Basic HTML', () => new Response('<h1>API_KEY_REQUIRED</h1>', {
+      status: 401,
+      headers: { 'Content-Type': 'text/html', 'WWW-Authenticate': 'Basic realm="Test"' },
+    }), 'unauthorizedHint'],
+  ])('shows the appropriate responded hint for a /models 401 with %s', async (_case, makeResponse, hint) => {
+    fetchProbe.mockResolvedValueOnce(makeResponse())
     const page = render('', { endpoint: 'https://api.example.com/v1', name: '兼容线路' })
     const button = page.get(probeButton)
 
@@ -146,14 +163,68 @@ describe('ConsoleEndpointBar', () => {
     expect(status.text()).toMatch(/^\d+ ms$/)
     expect(status.classes()).toContain('console-endpoint-latency')
     expect(status.classes()).not.toContain('badge-warning')
-    expect(page.get(probeHint).text()).toBe('keys.endpoints.authRequiredHint')
+    expect(page.get(probeHint).text()).toBe(`keys.endpoints.${hint}`)
     expect(button.attributes('title')).toBe('keys.endpoints.speedTest')
     expect(button.attributes('aria-label')).toContain('keys.endpoints.speedTest')
     expect(page.get(probeResult).text()).toBe('keys.endpoints.probe.response 401')
   })
 
+  it('falls back on the original deadline when a /models 401 body stalls, keeping the header latency', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    fetchProbe.mockImplementationOnce(async (_url, init) => {
+      await new Promise((resolve) => setTimeout(resolve, 37))
+      return new Response(new ReadableStream({
+        start(stream) {
+          init?.signal?.addEventListener('abort', () => stream.error(init.signal?.reason), { once: true })
+        },
+      }), { status: 401 })
+    })
+    const page = render('https://api.example.com/v1')
+    await page.get(probeButton).trigger('click')
+
+    await vi.advanceTimersByTimeAsync(5999)
+    expect(page.get(probeStatus).text()).toBe('keys.endpoints.testing')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fetchProbe.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    expect(page.get(probeStatus).text()).toBe('37 ms')
+    expect(page.get(probeHint).text()).toBe('keys.endpoints.unauthorizedHint')
+  })
+
+  it('discards a /models 401 body that resolves after the target was replaced', async () => {
+    let finishBody!: () => void
+    const stream = new ReadableStream({
+      start(controller) {
+        finishBody = () => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(gatewayMissingKey)))
+          controller.close()
+        }
+      },
+    })
+    fetchProbe
+      .mockResolvedValueOnce(new Response(stream, { status: 401 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    const page = render('https://old.example.com/v1')
+    await page.get(probeButton).trigger('click')
+    await flushPromises()
+    expect(page.get(probeStatus).text()).toBe('keys.endpoints.testing')
+
+    await page.setProps({ apiBaseUrl: 'https://new.example.com/v1' })
+    expect(fetchProbe.mock.calls[0][1]?.signal?.aborted).toBe(true)
+    await page.get(probeButton).trigger('click')
+    await flushPromises()
+    const newLatency = page.get(probeStatus).text()
+
+    finishBody()
+    await flushPromises()
+    expect(newLatency).toMatch(/^\d+ ms$/)
+    expect(page.get(probeStatus).text()).toBe(newLatency)
+    expect(page.find(probeHint).exists()).toBe(false)
+  })
+
   it('still treats 401 on built-in /health probe as failure with HTTP 401 warning badge and retry tooltip', async () => {
-    fetchProbe.mockResolvedValueOnce(new Response(null, { status: 401 }))
+    const response = Response.json(gatewayMissingKey, { status: 401 })
+    const readBody = vi.spyOn(response, 'json')
+    fetchProbe.mockResolvedValueOnce(response)
     const page = render('https://go.211api.com')
     const button = page.get(probeButton)
 
@@ -161,6 +232,7 @@ describe('ConsoleEndpointBar', () => {
     await flushPromises()
 
     expect(fetchProbe).toHaveBeenCalledWith('https://go.211api.com/health', expect.any(Object))
+    expect(readBody).not.toHaveBeenCalled()
     const badge = page.get(probeStatus)
     expect(badge.text()).toBe('HTTP 401')
     expect(badge.classes()).toEqual(expect.arrayContaining(['badge', 'badge-warning']))

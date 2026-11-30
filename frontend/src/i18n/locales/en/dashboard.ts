@@ -137,6 +137,7 @@ export default {
       failed: 'Failed',
       retry: 'Retry',
       authRequiredHint: 'Responded; API key authentication required',
+      unauthorizedHint: 'Responded, HTTP 401 (authentication failed)',
       errorBadge: {
         timeout: 'Timeout',
         unavailable: 'Unavailable',
