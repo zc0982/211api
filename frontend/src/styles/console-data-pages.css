@@ -202,22 +202,23 @@
 .dark .console-row-menu > [role='menuitem']:focus-visible { background: #15223f; }
 .console-row-menu > .console-row-menu-danger { border-top: 1px solid var(--c-row-line); border-radius: 0 0 8px 8px; margin-top: 4px; }
 
-/* ---------- 端点条（Figma C2「API 端点」） ---------- */
+/* ---------- API 端点卡片（Figma C2 119:7382/7439、状态 119:7309、C13 手机 99:34049/35657） ---------- */
 .console-endpoint-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 20px;
   margin-bottom: 20px;
-  padding: 14px 16px 14px 20px;
-  background: white;
-  border: 1px solid rgb(var(--c-gray-200));
+  padding: 16px 20px 0 20px;
+  background: #ffffff;
+  border: 1px solid #e3dccd;
   border-radius: 16px;
   box-shadow: var(--c-shadow-card);
 }
 .dark .console-endpoint-bar { background: #0e1830; border-color: #1f2d48; }
-.console-endpoint-intro { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.console-endpoint-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 14px;
+  min-width: 0;
+}
 .console-endpoint-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -229,47 +230,213 @@
   background: #e8f0fc;
   color: #14306b;
 }
-.dark .console-endpoint-icon { background: #15223f; color: #bfd6f6; }
-.console-endpoint-title { font-size: 14px; font-weight: 600; color: #0c1830; }
-.dark .console-endpoint-title { color: #e9eef8; }
-.console-endpoint-desc { margin-top: 2px; font-size: 12px; color: #66738c; }
-.dark .console-endpoint-desc { color: #aab6cb; }
-.console-endpoint-list { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; min-width: 0; margin: 0; padding: 0; list-style: none; }
-.console-endpoint-pill {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
+.dark .console-endpoint-icon { background: #15223f; color: #dbe6fb; }
+.console-endpoint-heading {
+  flex: 1 1 0;
   min-width: 0;
-  padding: 4px 4px 4px 14px;
-  border: 1px solid rgb(var(--c-gray-200));
-  border-radius: 999px;
-  background: rgb(var(--c-gray-50));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
-.dark .console-endpoint-pill { background: #0b1427; border-color: #2b3a58; }
-.console-endpoint-name { font-size: 12px; color: #45536e; }
-.dark .console-endpoint-name { color: #aab6cb; }
-.console-endpoint-url { min-width: 0; font: 13px/1.6 'Brand Geist Mono', monospace; color: #0c1830; overflow-wrap: anywhere; }
-.dark .console-endpoint-url { color: #e9eef8; }
-.console-endpoint-default { padding: 1px 6px; border-radius: 6px; font-size: 11px; background: #e8f0fc; color: #2f5fd0; }
-.dark .console-endpoint-default { background: #15223f; color: #7aa2ff; }
-.console-endpoint-action {
+.console-endpoint-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  color: #0c1830;
+}
+.dark .console-endpoint-title { color: #e9eef8; }
+.console-endpoint-desc {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 17px;
+  color: #66738c;
+}
+.dark .console-endpoint-desc { color: #7f8ca5; }
+.console-endpoint-test-all {
   display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 17px;
+  color: #2f5fd0;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+.console-endpoint-test-all:hover:not(:disabled) { background: #e8f0fc; }
+.console-endpoint-test-all:focus-visible { outline: 2px solid #2f5fd0; outline-offset: 2px; }
+.console-endpoint-test-all:disabled { opacity: 0.4; cursor: not-allowed; }
+.dark .console-endpoint-test-all { color: #7aa2ff; }
+.dark .console-endpoint-test-all:hover:not(:disabled) { background: #15223f; }
+.dark .console-endpoint-test-all:focus-visible { outline-color: #7aa2ff; }
+.console-endpoint-test-all-icon { flex-shrink: 0; }
+
+.console-endpoint-list {
+  display: flex;
+  flex-direction: row;
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid #e3dccd;
+}
+.dark .console-endpoint-list { border-top-color: #1f2d48; }
+.console-endpoint-item {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 12px 16px 0;
+}
+.console-endpoint-item + .console-endpoint-item {
+  border-left: 1px solid #e3dccd;
+  padding-left: 20px;
+}
+.dark .console-endpoint-item + .console-endpoint-item { border-left-color: #1f2d48; }
+
+.console-endpoint-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  min-height: 22px;
+  min-width: 0;
+}
+.console-endpoint-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 18px;
+  color: #66738c;
+}
+.dark .console-endpoint-name { color: #7f8ca5; }
+.console-endpoint-default {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  background: #e8f0fc;
+  color: #14306b;
+}
+.dark .console-endpoint-default { background: #15223f; color: #dbe6fb; }
+.console-endpoint-latency {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: 'Brand Geist Mono', 'Geist Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 17px;
+  white-space: nowrap;
+  color: #66738c;
+}
+.dark .console-endpoint-latency { color: #7f8ca5; }
+/* 复用 .badge.badge-warning，与本页「额度用完」同款（Figma 44×24，bronze @ 55% 描边） */
+.console-endpoint-error-badge {
+  margin-left: auto;
+  flex-shrink: 0;
+  height: 24px;
+  padding: 3px 9px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  white-space: nowrap;
+  border: 1px solid rgb(138 100 32 / 0.55);
+  box-shadow: none;
+  color: #8a6420;
+}
+.dark .console-endpoint-error-badge {
+  border-color: rgb(236 201 120 / 0.55);
+  color: #ecc978;
+}
+.console-endpoint-bolt {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #66738c;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+.console-endpoint-bolt:hover:not(:disabled) { background: #e8f0fc; color: #2f5fd0; }
+.console-endpoint-bolt:focus-visible { outline: 2px solid #2f5fd0; outline-offset: 1px; }
+.console-endpoint-bolt:disabled { opacity: 0.4; cursor: not-allowed; }
+.dark .console-endpoint-bolt { color: #7f8ca5; }
+.dark .console-endpoint-bolt:hover:not(:disabled) { background: #15223f; color: #7aa2ff; }
+.dark .console-endpoint-bolt:focus-visible { outline-color: #7aa2ff; }
+
+.console-endpoint-url-row {
+  display: flex;
   align-items: center;
   gap: 4px;
   height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: #2f5fd0;
-  white-space: nowrap;
+  min-width: 0;
 }
-.console-endpoint-action:hover { background: #e8f0fc; }
-.dark .console-endpoint-action { color: #7aa2ff; }
-.dark .console-endpoint-action:hover { background: #15223f; }
-.console-endpoint-copy { background: white; border: 1px solid #d9d1c1; color: #0c1830; }
-.console-endpoint-copy:hover { background: white; border-color: #2f5fd0; }
-.dark .console-endpoint-copy { background: #0e1830; border-color: #2b3a58; color: #e9eef8; }
+.console-endpoint-url {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Brand Geist Mono', 'Geist Mono', ui-monospace, monospace;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 20px;
+  color: #0c1830;
+}
+.dark .console-endpoint-url { color: #e9eef8; }
+.console-endpoint-copy-btn {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #66738c;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.console-endpoint-copy-btn:hover { background: #e8f0fc; color: #2f5fd0; }
+.console-endpoint-copy-btn:focus-visible { outline: 2px solid #2f5fd0; outline-offset: 1px; }
+.console-endpoint-copy-btn.is-copied { color: #137a52; }
+.dark .console-endpoint-copy-btn { color: #7f8ca5; }
+.dark .console-endpoint-copy-btn:hover { background: #15223f; color: #7aa2ff; }
+.dark .console-endpoint-copy-btn:focus-visible { outline-color: #7aa2ff; }
+.dark .console-endpoint-copy-btn.is-copied { color: #3dd68c; }
+.console-endpoint-copy-svg { stroke-width: 1.5; }
 
 /* ---------- 密钥额度夜空卡 ---------- */
 .console-data-page .console-key-quota {
@@ -463,12 +630,113 @@
   .console-data-page .console-usage-stats > .card { padding: 16px; border-bottom: 1px solid var(--c-row-line); }
   .console-data-page .console-usage-stats > .card:nth-child(even) { border-right: 0; }
   .console-data-page .console-usage-stats > .card:nth-child(n+3) { border-bottom: 0; }
-  .console-endpoint-bar { padding: 14px; }
-  .console-endpoint-list { align-items: stretch; width: 100%; }
-  .console-endpoint-pill { border-radius: 16px; padding: 8px 8px 8px 12px; }
-  .console-endpoint-url { flex: 1 1 160px; font-size: 12px; }
+  .console-endpoint-list { flex-direction: column; }
+  .console-endpoint-item { flex: none; padding: 12px 0; }
+  .console-endpoint-item + .console-endpoint-item {
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid #e3dccd;
+  }
+  .dark .console-endpoint-item + .console-endpoint-item { border-top-color: #1f2d48; }
 }
 @media (max-width: 767px) {
+  .console-endpoint-bar,
+  .dark .console-endpoint-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-bottom: 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .console-endpoint-header {
+    gap: 8px;
+    min-height: 18px;
+    padding-bottom: 0;
+    justify-content: space-between;
+  }
+  .console-endpoint-icon,
+  .console-endpoint-desc,
+  .console-endpoint-test-all-icon { display: none; }
+  .console-endpoint-heading { gap: 0; }
+  .console-endpoint-title {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    color: #45536e;
+  }
+  .dark .console-endpoint-title { color: #aab6cb; }
+  .console-endpoint-test-all {
+    height: auto;
+    min-height: 18px;
+    padding: 0;
+    border-radius: 4px;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+  }
+  .console-endpoint-test-all:hover:not(:disabled),
+  .dark .console-endpoint-test-all:hover:not(:disabled) { background: transparent; text-decoration: underline; }
+  .console-endpoint-list {
+    flex-direction: column;
+    gap: 0;
+    padding: 0 6px 0 14px;
+    background: #ffffff;
+    border: 1px solid #e3dccd;
+    border-radius: 14px;
+    box-shadow: none;
+  }
+  .dark .console-endpoint-list {
+    background: #0e1830;
+    border-color: #1f2d48;
+  }
+  .console-endpoint-item {
+    flex: none;
+    gap: 2px;
+    padding: 10px 0 8px 0;
+  }
+  .console-endpoint-item + .console-endpoint-item {
+    border-left: 0;
+    padding-left: 0;
+    border-top: 1px solid #e3dccd;
+  }
+  .dark .console-endpoint-item + .console-endpoint-item { border-top-color: #1f2d48; }
+  .console-endpoint-meta {
+    height: 28px;
+    gap: 6px;
+  }
+  .console-endpoint-name {
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 20px;
+    color: #45536e;
+  }
+  .dark .console-endpoint-name { color: #aab6cb; }
+  .console-endpoint-latency {
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 16px;
+    color: #45536e;
+  }
+  .dark .console-endpoint-latency { color: #aab6cb; }
+  .console-endpoint-url-row {
+    height: 32px;
+    gap: 4px;
+  }
+  .console-endpoint-url {
+    font-size: 14px;
+    font-weight: 400;
+    line-height: 18px;
+  }
+  .console-endpoint-copy-btn {
+    width: 32px;
+    height: 32px;
+    border-radius: 0;
+  }
+  .console-endpoint-copy-svg { stroke-width: 1.75; }
   .console-data-page .console-page-actions { width: 100%; gap: 8px; }
   .console-data-page .console-page-actions > .btn-primary { flex: 1; justify-content: center; }
   .console-data-page .console-key-filters { gap: 8px; }
@@ -489,7 +757,8 @@
 }
 @media (pointer: coarse) {
   .console-data-page .console-records button,
-  .console-data-page .console-inline-action,
-  .console-endpoint-action { min-height: 44px; min-width: 44px; }
+  .console-data-page .console-inline-action { min-height: 44px; min-width: 44px; }
+  .console-endpoint-bolt::after,
+  .console-endpoint-copy-btn::after { content: ''; position: absolute; inset: -6px; }
   .console-row-menu > [role='menuitem'] { min-height: 44px; }
 }

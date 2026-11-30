@@ -1,4 +1,4 @@
-import { onBeforeUnmount, reactive, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, watch } from 'vue'
 import { sanitizeUrl } from '@/utils/url'
 
 const TIMEOUT_MS = 6000
@@ -50,27 +50,35 @@ function probeTarget(endpoint: string): URL | ProbeError {
 
 export function useEndpointSpeedTest(endpoints: () => readonly { endpoint: string }[]) {
   const results = reactive(new Map<string, EndpointSpeedState>())
-  let active: { endpoint: string; controller: AbortController } | undefined
+  const active = new Map<string, { controller: AbortController }>()
 
-  function cancelActive() {
-    if (!active) return
-    const { endpoint, controller } = active
-    active = undefined
+  function cancelEndpoint(endpoint: string) {
+    const probe = active.get(endpoint)
+    if (!probe) return
+    active.delete(endpoint)
     results.delete(endpoint)
-    controller.abort()
+    probe.controller.abort()
+  }
+
+  function cancelAll() {
+    for (const endpoint of [...active.keys()]) {
+      cancelEndpoint(endpoint)
+    }
   }
 
   watch(() => endpoints().map(({ endpoint }) => endpoint), (urls) => {
-    if (active && !urls.includes(active.endpoint)) cancelActive()
-    for (const endpoint of results.keys()) {
-      if (!urls.includes(endpoint)) results.delete(endpoint)
+    const urlSet = new Set(urls)
+    for (const endpoint of [...active.keys()]) {
+      if (!urlSet.has(endpoint)) cancelEndpoint(endpoint)
+    }
+    for (const endpoint of [...results.keys()]) {
+      if (!urlSet.has(endpoint)) results.delete(endpoint)
     }
   }, { flush: 'sync' })
-  onBeforeUnmount(cancelActive)
+  onBeforeUnmount(cancelAll)
 
   async function test(endpoint: string) {
-    if (active?.endpoint === endpoint) return
-    cancelActive()
+    if (active.has(endpoint)) return
     const url = probeTarget(endpoint)
     if (typeof url === 'string') {
       results.set(endpoint, { kind: 'error', reason: url })
@@ -78,8 +86,8 @@ export function useEndpointSpeedTest(endpoints: () => readonly { endpoint: strin
     }
 
     const controller = new AbortController()
-    const probe = { endpoint, controller }
-    active = probe
+    const probe = { controller }
+    active.set(endpoint, probe)
     results.set(endpoint, { kind: 'testing' })
     const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
     const start = performance.now()
@@ -97,7 +105,7 @@ export function useEndpointSpeedTest(endpoints: () => readonly { endpoint: strin
       })
       const ms = Math.max(1, Math.round(performance.now() - start))
       void response.body?.cancel().catch(() => { /* The connection may already be closed. */ })
-      if (active !== probe) return
+      if (active.get(endpoint) !== probe) return
       if (response.type === 'opaqueredirect') {
         results.set(endpoint, { kind: 'error', reason: 'redirected' })
       } else if (response.status > 0) {
@@ -106,13 +114,26 @@ export function useEndpointSpeedTest(endpoints: () => readonly { endpoint: strin
         results.set(endpoint, { kind: 'error', reason: 'unavailable' })
       }
     } catch {
-      if (active !== probe) return
+      if (active.get(endpoint) !== probe) return
       results.set(endpoint, { kind: 'error', reason: controller.signal.aborted ? 'timeout' : 'unavailable' })
     } finally {
       window.clearTimeout(timer)
-      if (active === probe) active = undefined
+      if (active.get(endpoint) === probe) active.delete(endpoint)
     }
   }
 
-  return { results, test }
+  async function testAll() {
+    const unique = [...new Set(endpoints().map(({ endpoint }) => endpoint))]
+    await Promise.all(unique.map((endpoint) => test(endpoint)))
+  }
+
+  const isTestingAny = computed(() =>
+    endpoints().some(({ endpoint }) => results.get(endpoint)?.kind === 'testing')
+  )
+  const isTestingAll = computed(() => {
+    const list = endpoints()
+    return list.length > 0 && list.every(({ endpoint }) => results.get(endpoint)?.kind === 'testing')
+  })
+
+  return { results, test, testAll, isTestingAny, isTestingAll }
 }

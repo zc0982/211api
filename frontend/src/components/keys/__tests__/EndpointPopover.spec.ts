@@ -66,4 +66,38 @@ describe('EndpointPopover', () => {
     expect(wrapper.text()).toContain('已复制到剪贴板')
     expect(wrapper.find('button[aria-label="已复制到剪贴板"]').exists()).toBe(true)
   })
+
+  it('复用 useEndpointSpeedTest 时支持按端点独立测速而不清除其他端点结果', async () => {
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const wrapper = mount(EndpointPopover, {
+        props: {
+          apiBaseUrl: 'https://default.example.com/v1',
+          customEndpoints: [
+            {
+              name: '备用线路',
+              endpoint: 'https://backup.example.com/v1',
+              description: '',
+            },
+          ],
+        },
+      })
+
+      const buttons = wrapper.findAll('button[title="测速"]')
+      expect(buttons).toHaveLength(2)
+      await buttons[0].trigger('click')
+      await flushPromises()
+      await buttons[1].trigger('click')
+      await flushPromises()
+
+      const results = wrapper.findAll('[data-test="endpoint-speed-result"]').map((n) => n.text())
+      expect(results[0]).toBe('keys.endpoints.probe.response')
+      expect(results[1]).toBe('keys.endpoints.probe.response')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })
