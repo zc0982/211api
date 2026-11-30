@@ -100,4 +100,39 @@ describe('EndpointPopover', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('同 URL 不同名称的端点在 EndpointPopover 中互不串栏', async () => {
+    let resolveFirst!: (response: Response) => void
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveFirst = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const shared = 'https://same.example.com/v1'
+      const wrapper = mount(EndpointPopover, {
+        props: {
+          apiBaseUrl: shared,
+          customEndpoints: [
+            {
+              name: '别名线路',
+              endpoint: shared,
+              description: '',
+            },
+          ],
+        },
+      })
+
+      const buttons = wrapper.findAll('button[title="测速"]')
+      await buttons[0].trigger('click')
+      expect(buttons[0].attributes('disabled')).toBeDefined()
+      expect(buttons[1].attributes('disabled')).toBeUndefined()
+
+      resolveFirst(new Response(null, { status: 200 }))
+      await flushPromises()
+      const results = wrapper.findAll('[data-test="endpoint-speed-result"]').map((n) => n.text())
+      expect(results[0]).toBe('keys.endpoints.probe.response')
+      expect(results[1]).toBe('')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

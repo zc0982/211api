@@ -136,6 +136,14 @@ export default {
       timeout: 'Timeout',
       failed: 'Failed',
       retry: 'Retry',
+      errorBadge: {
+        timeout: 'Timeout',
+        unavailable: 'Unavailable',
+        redirected: 'Redirected',
+        invalidUrl: 'Invalid URL',
+        privateAddress: 'Private IP',
+        mixedContent: 'HTTPS only',
+      },
       probe: {
         testing: 'Measuring browser response…',
         response: 'Browser response in {ms} ms (HTTP {status})',

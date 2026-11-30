@@ -1,15 +1,20 @@
-import { computed, onBeforeUnmount, reactive, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { sanitizeUrl } from '@/utils/url'
 
 const TIMEOUT_MS = 6000
 const PANEL_HOST = 'www.211api.com'
 const EDGE_HOST = 'go.211api.com'
 
-type ProbeError = 'invalidUrl' | 'privateAddress' | 'mixedContent' | 'timeout' | 'unavailable' | 'redirected'
+export type ProbeError = 'invalidUrl' | 'privateAddress' | 'mixedContent' | 'timeout' | 'unavailable' | 'redirected'
 export type EndpointSpeedState =
   | { kind: 'testing' }
   | { kind: 'response'; ms: number; status: number }
   | { kind: 'error'; reason: ProbeError }
+
+export interface SpeedTestTarget {
+  key?: string
+  endpoint: string
+}
 
 function isPublicHost(hostname: string): boolean {
   const host = hostname.replace(/\.$/, '')
@@ -48,91 +53,121 @@ function probeTarget(endpoint: string): URL | ProbeError {
   return url
 }
 
-export function useEndpointSpeedTest(endpoints: () => readonly { endpoint: string }[]) {
-  const results = reactive(new Map<string, EndpointSpeedState>())
-  const active = new Map<string, { controller: AbortController }>()
+function targetKey(target: SpeedTestTarget): string {
+  return target.key ?? target.endpoint
+}
 
-  function cancelEndpoint(endpoint: string) {
-    const probe = active.get(endpoint)
+export function useEndpointSpeedTest(endpoints: () => readonly SpeedTestTarget[]) {
+  const results = reactive(new Map<string, EndpointSpeedState>())
+  const active = new Map<string, { controller: AbortController; promise: Promise<void> }>()
+  const batchRunning = ref(false)
+  let batchToken = 0
+
+  function cancelKey(key: string) {
+    const probe = active.get(key)
     if (!probe) return
-    active.delete(endpoint)
-    results.delete(endpoint)
+    active.delete(key)
+    results.delete(key)
     probe.controller.abort()
   }
 
   function cancelAll() {
-    for (const endpoint of [...active.keys()]) {
-      cancelEndpoint(endpoint)
+    batchToken += 1
+    batchRunning.value = false
+    for (const key of [...active.keys()]) {
+      cancelKey(key)
     }
   }
 
-  watch(() => endpoints().map(({ endpoint }) => endpoint), (urls) => {
-    const urlSet = new Set(urls)
-    for (const endpoint of [...active.keys()]) {
-      if (!urlSet.has(endpoint)) cancelEndpoint(endpoint)
+  watch(() => endpoints().map(targetKey), (keys) => {
+    const keySet = new Set(keys)
+    for (const key of [...active.keys()]) {
+      if (!keySet.has(key)) cancelKey(key)
     }
-    for (const endpoint of [...results.keys()]) {
-      if (!urlSet.has(endpoint)) results.delete(endpoint)
+    for (const key of [...results.keys()]) {
+      if (!keySet.has(key)) results.delete(key)
     }
   }, { flush: 'sync' })
   onBeforeUnmount(cancelAll)
 
-  async function test(endpoint: string) {
-    if (active.has(endpoint)) return
+  function test(keyOrEndpoint: string, endpointOverride?: string): Promise<void> {
+    const matched = endpoints().find((item) => targetKey(item) === keyOrEndpoint)
+    const key = matched ? targetKey(matched) : keyOrEndpoint
+    const endpoint = endpointOverride ?? matched?.endpoint ?? keyOrEndpoint
+
+    const existing = active.get(key)
+    if (existing) return existing.promise
+
     const url = probeTarget(endpoint)
     if (typeof url === 'string') {
-      results.set(endpoint, { kind: 'error', reason: url })
-      return
+      results.set(key, { kind: 'error', reason: url })
+      return Promise.resolve()
     }
 
     const controller = new AbortController()
-    const probe = { controller }
-    active.set(endpoint, probe)
-    results.set(endpoint, { kind: 'testing' })
-    const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
-    const start = performance.now()
-    try {
-      // A redirect can lead to a different origin or a URL with credentials or
-      // query parameters. Only measure a response from the selected target.
-      const response = await fetch(url.href, {
-        method: 'GET',
-        mode: 'cors',
-        credentials: 'omit',
-        cache: 'no-store',
-        redirect: 'manual',
-        referrerPolicy: 'no-referrer',
-        signal: controller.signal,
-      })
-      const ms = Math.max(1, Math.round(performance.now() - start))
-      void response.body?.cancel().catch(() => { /* The connection may already be closed. */ })
-      if (active.get(endpoint) !== probe) return
-      if (response.type === 'opaqueredirect') {
-        results.set(endpoint, { kind: 'error', reason: 'redirected' })
-      } else if (response.status > 0) {
-        results.set(endpoint, { kind: 'response', ms, status: response.status })
-      } else {
-        results.set(endpoint, { kind: 'error', reason: 'unavailable' })
+    const probe = { controller, promise: Promise.resolve() }
+    const promise = (async () => {
+      const timer = window.setTimeout(() => controller.abort(), TIMEOUT_MS)
+      const start = performance.now()
+      try {
+        // A redirect can lead to a different origin or a URL with credentials or
+        // query parameters. Only measure a response from the selected target.
+        const response = await fetch(url.href, {
+          method: 'GET',
+          mode: 'cors',
+          credentials: 'omit',
+          cache: 'no-store',
+          redirect: 'manual',
+          referrerPolicy: 'no-referrer',
+          signal: controller.signal,
+        })
+        const ms = Math.max(1, Math.round(performance.now() - start))
+        void response.body?.cancel().catch(() => { /* The connection may already be closed. */ })
+        if (active.get(key) !== probe) return
+        if (response.type === 'opaqueredirect') {
+          results.set(key, { kind: 'error', reason: 'redirected' })
+        } else if (response.status > 0) {
+          results.set(key, { kind: 'response', ms, status: response.status })
+        } else {
+          results.set(key, { kind: 'error', reason: 'unavailable' })
+        }
+      } catch {
+        if (active.get(key) !== probe) return
+        results.set(key, { kind: 'error', reason: controller.signal.aborted ? 'timeout' : 'unavailable' })
+      } finally {
+        window.clearTimeout(timer)
+        if (active.get(key) === probe) active.delete(key)
       }
-    } catch {
-      if (active.get(endpoint) !== probe) return
-      results.set(endpoint, { kind: 'error', reason: controller.signal.aborted ? 'timeout' : 'unavailable' })
-    } finally {
-      window.clearTimeout(timer)
-      if (active.get(endpoint) === probe) active.delete(endpoint)
-    }
+    })()
+
+    probe.promise = promise
+    active.set(key, probe)
+    results.set(key, { kind: 'testing' })
+    return promise
   }
 
   async function testAll() {
-    const unique = [...new Set(endpoints().map(({ endpoint }) => endpoint))]
-    await Promise.all(unique.map((endpoint) => test(endpoint)))
+    if (isTestingAll.value) return
+    const list = endpoints()
+    if (!list.length) return
+    const token = ++batchToken
+    batchRunning.value = true
+    try {
+      await Promise.all(list.map((item) => test(targetKey(item), item.endpoint)))
+    } finally {
+      if (batchToken === token) {
+        batchRunning.value = false
+      }
+    }
   }
 
   const isTestingAny = computed(() =>
-    endpoints().some(({ endpoint }) => results.get(endpoint)?.kind === 'testing')
+    endpoints().some((item) => results.get(targetKey(item))?.kind === 'testing')
   )
   const isTestingAll = computed(() => {
     const list = endpoints()
-    return list.length > 0 && list.every(({ endpoint }) => results.get(endpoint)?.kind === 'testing')
+    if (!list.length) return false
+    return batchRunning.value || list.every((item) => results.get(targetKey(item))?.kind === 'testing')
   })
 
   return { results, test, testAll, isTestingAny, isTestingAll }

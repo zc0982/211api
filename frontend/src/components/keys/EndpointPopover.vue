@@ -13,44 +13,49 @@ const props = defineProps<{
 
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
-const copiedEndpoint = ref<string | null>(null)
+const copiedKey = ref<string | null>(null)
 
 let copiedResetTimer: number | undefined
 
 const allEndpoints = computed(() => {
-  const items: Array<{ name: string; endpoint: string; description: string; isDefault: boolean }> = []
+  const items: Array<{ key: string; name: string; endpoint: string; description: string; isDefault: boolean }> = []
   if (props.apiBaseUrl) {
     items.push({
+      key: `default:${props.apiBaseUrl}`,
       name: t('keys.endpoints.title'),
       endpoint: props.apiBaseUrl,
       description: '',
       isDefault: true,
     })
   }
-  for (const ep of props.customEndpoints) {
-    items.push({ ...ep, isDefault: false })
+  for (const [index, ep] of props.customEndpoints.entries()) {
+    items.push({
+      key: `custom:${index}:${ep.name}:${ep.endpoint}`,
+      ...ep,
+      isDefault: false,
+    })
   }
   return items
 })
 const { results, test } = useEndpointSpeedTest(() => allEndpoints.value)
 
-async function copy(url: string) {
+async function copy(key: string, url: string) {
   const success = await copyToClipboard(url, t('keys.endpoints.copied'))
   if (!success) return
 
-  copiedEndpoint.value = url
+  copiedKey.value = key
   if (copiedResetTimer !== undefined) {
     window.clearTimeout(copiedResetTimer)
   }
   copiedResetTimer = window.setTimeout(() => {
-    if (copiedEndpoint.value === url) {
-      copiedEndpoint.value = null
+    if (copiedKey.value === key) {
+      copiedKey.value = null
     }
   }, 1800)
 }
 
-function tooltipHint(endpoint: string): string {
-  return copiedEndpoint.value === endpoint
+function tooltipHint(key: string): string {
+  return copiedKey.value === key
     ? t('keys.endpoints.copiedHint')
     : t('keys.endpoints.clickToCopy')
 }
@@ -65,8 +70,8 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="allEndpoints.length > 0" class="flex flex-wrap gap-2">
     <div
-      v-for="(item, index) in allEndpoints"
-      :key="index"
+      v-for="item in allEndpoints"
+      :key="item.key"
       class="flex flex-wrap items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs transition-colors hover:border-primary-200 dark:border-dark-600 dark:bg-dark-800 dark:hover:border-primary-700"
     >
       <span class="font-medium text-gray-600 dark:text-gray-300">{{ item.name }}</span>
@@ -92,7 +97,7 @@ onBeforeUnmount(() => {
             :class="item.description ? 'mt-1.5' : ''"
           >
             <span class="h-1.5 w-1.5 rounded-full bg-primary-500 dark:bg-primary-300"></span>
-            {{ tooltipHint(item.endpoint) }}
+            {{ tooltipHint(item.key) }}
           </p>
           <div class="absolute left-1/2 top-full h-3 w-3 -translate-x-1/2 -translate-y-1/2 rotate-45 border-b border-r border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900"></div>
         </div>
@@ -101,21 +106,21 @@ onBeforeUnmount(() => {
           class="cursor-pointer font-mono text-gray-500 decoration-gray-400 decoration-dashed underline-offset-2 hover:text-primary-600 hover:underline focus:text-primary-600 focus:underline focus:outline-none dark:text-gray-400 dark:decoration-gray-500 dark:hover:text-primary-400 dark:focus:text-primary-400"
           role="button"
           tabindex="0"
-          @click="copy(item.endpoint)"
-          @keydown.enter.prevent="copy(item.endpoint)"
-          @keydown.space.prevent="copy(item.endpoint)"
+          @click="copy(item.key, item.endpoint)"
+          @keydown.enter.prevent="copy(item.key, item.endpoint)"
+          @keydown.space.prevent="copy(item.key, item.endpoint)"
         >{{ item.endpoint }}</code>
 
         <button
           type="button"
           class="rounded p-0.5 transition-colors"
-          :class="copiedEndpoint === item.endpoint
+          :class="copiedKey === item.key
             ? 'text-emerald-500 dark:text-emerald-400'
             : 'text-gray-400 hover:text-primary-500 dark:text-gray-500 dark:hover:text-primary-400'"
-          :aria-label="tooltipHint(item.endpoint)"
-          @click="copy(item.endpoint)"
+          :aria-label="tooltipHint(item.key)"
+          @click="copy(item.key, item.endpoint)"
         >
-          <svg v-if="copiedEndpoint === item.endpoint" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+          <svg v-if="copiedKey === item.key" class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7" />
           </svg>
           <svg v-else class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -127,9 +132,9 @@ onBeforeUnmount(() => {
           type="button"
           class="rounded p-0.5 text-gray-400 transition-colors hover:text-amber-500 disabled:opacity-60 dark:text-gray-500 dark:hover:text-amber-400"
           :title="t('keys.endpoints.speedTest')"
-          :aria-label="`${t('keys.endpoints.speedTest')} ${item.endpoint}`"
-          :disabled="results.get(item.endpoint)?.kind === 'testing'"
-          @click="test(item.endpoint)"
+          :aria-label="`${t('keys.endpoints.speedTest')} ${item.name} ${item.endpoint}`"
+          :disabled="results.get(item.key)?.kind === 'testing'"
+          @click="test(item.key, item.endpoint)"
         >
           <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
             <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
@@ -138,7 +143,7 @@ onBeforeUnmount(() => {
       </div>
       <EndpointSpeedResult
         class="text-gray-600 dark:text-gray-300"
-        :result="results.get(item.endpoint)"
+        :result="results.get(item.key)"
       />
     </div>
   </div>

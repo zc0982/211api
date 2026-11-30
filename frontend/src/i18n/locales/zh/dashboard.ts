@@ -136,6 +136,14 @@ export default {
       timeout: '超时',
       failed: '失败',
       retry: '重试',
+      errorBadge: {
+        timeout: '超时',
+        unavailable: '无法连接',
+        redirected: '重定向',
+        invalidUrl: '地址无效',
+        privateAddress: '内网地址',
+        mixedContent: '需 HTTPS',
+      },
       probe: {
         testing: '正在测量浏览器响应…',
         response: '浏览器响应 {ms} 毫秒（HTTP {status}）',
