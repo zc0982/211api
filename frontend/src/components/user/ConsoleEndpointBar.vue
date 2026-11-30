@@ -1,5 +1,5 @@
 <template>
-  <!-- v3 密钥页端点条（Figma C2「API 端点」）：说明 + 地址胶囊 + 带文字的测速 / 复制。复制与测速链接沿用 EndpointPopover 的行为。 -->
+  <!-- v3 密钥页端点条（Figma C2「API 端点」） -->
   <section v-if="endpoints.length" class="console-endpoint-bar" :aria-labelledby="headingId">
     <div class="console-endpoint-intro">
       <span class="console-endpoint-icon" aria-hidden="true"><Icon name="server" size="sm" /></span>
@@ -9,21 +9,21 @@
       </div>
     </div>
     <ul class="console-endpoint-list">
-      <li v-for="item in endpoints" :key="item.endpoint" class="console-endpoint-pill">
+      <li v-for="(item, index) in endpoints" :key="`${index}:${item.endpoint}`" class="console-endpoint-pill">
         <span v-if="!item.isDefault" class="console-endpoint-name" :title="item.description || undefined">{{ item.name }}</span>
         <code class="console-endpoint-url">{{ item.endpoint }}</code>
         <span v-if="item.isDefault" class="console-endpoint-default">{{ t('keys.endpoints.default') }}</span>
-        <a
-          :href="speedTestUrl(item.endpoint)"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="console-endpoint-action"
+        <button
+          type="button"
+          class="console-endpoint-action disabled:opacity-60"
           :aria-label="`${t('keys.endpoints.speedTest')} ${item.endpoint}`"
+          :disabled="results.get(item.endpoint)?.kind === 'testing'"
           data-test="endpoint-speed-test"
+          @click="test(item.endpoint)"
         >
           <Icon name="bolt" size="xs" />
           <span>{{ t('keys.endpoints.speedTest') }}</span>
-        </a>
+        </button>
         <button
           type="button"
           class="console-endpoint-action console-endpoint-copy"
@@ -34,6 +34,10 @@
           <Icon :name="copied === item.endpoint ? 'check' : 'copy'" size="xs" />
           <span>{{ copied === item.endpoint ? t('keys.endpoints.copied') : t('common.copy') }}</span>
         </button>
+        <EndpointSpeedResult
+          class="console-endpoint-desc mr-2"
+          :result="results.get(item.endpoint)"
+        />
       </li>
     </ul>
   </section>
@@ -43,7 +47,9 @@
 import { computed, onBeforeUnmount, ref, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import EndpointSpeedResult from '@/components/keys/EndpointSpeedResult.vue'
 import { useClipboard } from '@/composables/useClipboard'
+import { useEndpointSpeedTest } from '@/composables/useEndpointSpeedTest'
 import type { CustomEndpoint } from '@/types'
 
 const props = defineProps<{
@@ -65,6 +71,7 @@ const endpoints = computed(() => {
   for (const ep of props.customEndpoints) items.push({ ...ep, isDefault: false })
   return items
 })
+const { results, test } = useEndpointSpeedTest(() => endpoints.value)
 
 async function copy(url: string) {
   if (!(await copyToClipboard(url, t('keys.endpoints.copied')))) return
@@ -73,10 +80,6 @@ async function copy(url: string) {
   resetTimer = window.setTimeout(() => {
     if (copied.value === url) copied.value = null
   }, 1800)
-}
-
-function speedTestUrl(endpoint: string): string {
-  return `https://www.tcptest.cn/http/${encodeURIComponent(endpoint)}`
 }
 
 onBeforeUnmount(() => window.clearTimeout(resetTimer))
