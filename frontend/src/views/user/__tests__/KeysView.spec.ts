@@ -750,20 +750,22 @@ describe('user KeysView column settings', () => {
       expect(wrapper.get('section.console-records').find('.console-table-foot [data-test="page-2"]').exists()).toBe(true)
     })
 
-    it('shows the endpoint bar with description and labelled speed-test / copy actions', async () => {
+    it('shows the endpoint card with protocol description, test-all, and icon speed-test / copy actions', async () => {
       getPublicSettings.mockResolvedValue({ api_base_url: 'https://api.example.test/v1' })
       copyToClipboard.mockResolvedValue(true)
       const wrapper = await mountView()
 
       const bar = wrapper.get('.console-endpoint-bar')
       expect(bar.text()).toContain('keys.endpoints.description')
-      expect(bar.get('[data-test="endpoint-speed-test"]').text()).toContain('keys.endpoints.speedTest')
+      expect(bar.get('button[data-test="endpoint-speed-test-all"]').text()).toContain('keys.endpoints.speedTestAll')
+      expect(bar.get('button[data-test="endpoint-speed-test"]').attributes('title')).toBe('keys.endpoints.speedTest')
+      expect(bar.find('a[href*="tcptest"]').exists()).toBe(false)
       const copy = bar.get('[data-test="endpoint-copy"]')
-      expect(copy.text()).toContain('common.copy')
+      expect(copy.attributes('title')).toBe('common.copy')
       await copy.trigger('click')
       await flushPromises()
       expect(copyToClipboard).toHaveBeenCalledWith('https://api.example.test/v1', 'keys.endpoints.copied')
-      expect(copy.text()).toContain('keys.endpoints.copied')
+      expect(copy.attributes('title')).toBe('keys.endpoints.copied')
     })
 
     it('renders phone rows as fields (no per-row table) and keeps bulk selection usable', async () => {
