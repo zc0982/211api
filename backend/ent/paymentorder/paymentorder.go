@@ -42,6 +42,8 @@ const (
 	FieldRechargeCode = "recharge_code"
 	// FieldOutTradeNo holds the string denoting the out_trade_no field in the database.
 	FieldOutTradeNo = "out_trade_no"
+	// FieldClientIdempotencyKey holds the string denoting the client_idempotency_key field in the database.
+	FieldClientIdempotencyKey = "client_idempotency_key"
 	// FieldPaymentType holds the string denoting the payment_type field in the database.
 	FieldPaymentType = "payment_type"
 	// FieldPaymentTradeNo holds the string denoting the payment_trade_no field in the database.
@@ -134,6 +136,7 @@ var Columns = []string{
 	FieldSettledRefundAmount,
 	FieldRechargeCode,
 	FieldOutTradeNo,
+	FieldClientIdempotencyKey,
 	FieldPaymentType,
 	FieldPaymentTradeNo,
 	FieldPayURL,
@@ -200,6 +203,10 @@ var (
 	DefaultOutTradeNo string
 	// OutTradeNoValidator is a validator for the "out_trade_no" field. It is called by the builders before save.
 	OutTradeNoValidator func(string) error
+	// DefaultClientIdempotencyKey holds the default value on creation for the "client_idempotency_key" field.
+	DefaultClientIdempotencyKey string
+	// ClientIdempotencyKeyValidator is a validator for the "client_idempotency_key" field. It is called by the builders before save.
+	ClientIdempotencyKeyValidator func(string) error
 	// PaymentTypeValidator is a validator for the "payment_type" field. It is called by the builders before save.
 	PaymentTypeValidator func(string) error
 	// PaymentTradeNoValidator is a validator for the "payment_trade_no" field. It is called by the builders before save.
@@ -314,6 +321,11 @@ func ByRechargeCode(opts ...sql.OrderTermOption) OrderOption {
 // ByOutTradeNo orders the results by the out_trade_no field.
 func ByOutTradeNo(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOutTradeNo, opts...).ToFunc()
+}
+
+// ByClientIdempotencyKey orders the results by the client_idempotency_key field.
+func ByClientIdempotencyKey(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldClientIdempotencyKey, opts...).ToFunc()
 }
 
 // ByPaymentType orders the results by the payment_type field.

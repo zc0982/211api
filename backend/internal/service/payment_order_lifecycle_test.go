@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 
@@ -29,6 +30,8 @@ type paymentOrderLifecycleQueryProvider struct {
 	cancelCalls       int
 	responses         []*payment.QueryOrderResponse
 	resp              *payment.QueryOrderResponse
+	queryErr          error
+	cancelErr         error
 }
 
 type paymentOrderLifecycleRedeemRepo struct {
@@ -61,6 +64,9 @@ func (p *paymentOrderLifecycleQueryProvider) CreatePayment(context.Context, paym
 func (p *paymentOrderLifecycleQueryProvider) QueryOrder(_ context.Context, tradeNo string) (*payment.QueryOrderResponse, error) {
 	p.lastQueryTradeNo = tradeNo
 	p.queryCalls++
+	if p.queryErr != nil {
+		return nil, p.queryErr
+	}
 	if len(p.responses) > 0 {
 		resp := p.responses[0]
 		if len(p.responses) > 1 {
@@ -82,7 +88,7 @@ func (p *paymentOrderLifecycleQueryProvider) Refund(context.Context, payment.Ref
 func (p *paymentOrderLifecycleQueryProvider) CancelPayment(_ context.Context, tradeNo string) error {
 	p.lastCancelTradeNo = tradeNo
 	p.cancelCalls++
-	return nil
+	return p.cancelErr
 }
 
 func (r *paymentOrderLifecycleRedeemRepo) Create(context.Context, *RedeemCode) error {
@@ -973,6 +979,119 @@ func TestSubscriptionWalletRecoveryUsesOriginalClosureDeadline(t *testing.T) {
 				require.Equal(t, 1, history)
 				require.Equal(t, 1, subRepo.createCalls)
 			}
+		})
+	}
+}
+
+func TestFrozenHoldReleaseOnOrderNotFoundRequiresExpiryAndCallsCancel(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentOrderLifecycleTestClient(t)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	user, err := client.User.Create().SetEmail("notfound-release@example.test").SetPasswordHash("hash").
+		SetBalance(10.3).SetRechargedBalance(0.3).SetFrozenRechargedBalance(19.5).Save(ctx)
+	require.NoError(t, err)
+
+	order, err := client.PaymentOrder.Create().
+		SetUserID(user.ID).SetUserEmail(user.Email).SetUserName(user.Username).
+		SetAmount(20).SetBalanceAmount(19.5).SetBalanceStatus(walletStatusFrozen).SetPayAmount(1).
+		SetRechargeCode("NOTFOUND-FROZEN").SetOutTradeNo("sub2_notfound_frozen").
+		SetPaymentType(payment.TypeWxpay).SetPaymentTradeNo("").
+		SetOrderType(payment.OrderTypeSubscription).SetSubscriptionGroupID(1).SetSubscriptionDays(30).
+		SetStatus(OrderStatusPending).SetExpiresAt(now.Add(15 * time.Minute)).
+		SetClientIP("127.0.0.1").SetSrcHost("example.test").Save(ctx)
+	require.NoError(t, err)
+
+	prov := &paymentOrderLifecycleQueryProvider{
+		key:       payment.TypeWxpay,
+		queryErr:  payment.ErrOrderNotFound,
+		cancelErr: payment.ErrOrderNotFound, // CancelPayment returning not-found is tolerated.
+	}
+	registry := payment.NewRegistry()
+	registry.Register(prov)
+
+	svc := &PaymentService{
+		entClient: client, registry: registry, providersLoaded: true,
+		walletClock: func() time.Time { return now },
+	}
+
+	// Before expiry: stay conservative and do not release or close.
+	_, err = svc.CancelOrder(ctx, order.ID, user.ID)
+	require.Equal(t, "PAYMENT_STATUS_UNCONFIRMED", infraerrors.Reason(err))
+	require.Zero(t, prov.cancelCalls)
+
+	// After expiry: CancelPayment is attempted (not-found tolerated), then hold releases.
+	now = now.Add(20 * time.Minute)
+	_, err = client.PaymentOrder.UpdateOneID(order.ID).SetExpiresAt(now.Add(-time.Minute)).Save(ctx)
+	require.NoError(t, err)
+
+	expiredCount, err := svc.ExpireTimedOutOrders(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 1, expiredCount)
+	require.Equal(t, 1, prov.cancelCalls)
+	require.Equal(t, order.OutTradeNo, prov.lastCancelTradeNo)
+
+	stored, err := client.PaymentOrder.Get(ctx, order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusExpired, stored.Status)
+	require.Equal(t, walletStatusReleased, stored.BalanceStatus)
+	require.NotNil(t, stored.WalletRecoveryDeadline)
+
+	storedUser, err := client.User.Get(ctx, user.ID)
+	require.NoError(t, err)
+	require.Equal(t, 29.8, storedUser.Balance)
+	require.Equal(t, 19.8, storedUser.RechargedBalance)
+	require.Zero(t, storedUser.FrozenRechargedBalance)
+}
+
+func TestFrozenHoldStaysFrozenOnGenericQueryErrorOrNilResponseEvenAfterExpiry(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		queryErr error
+	}{
+		{name: "transport or merchant lookup error", queryErr: errors.New("merchant does not exist")},
+		{name: "nil provider response", queryErr: nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			client := newPaymentOrderLifecycleTestClient(t)
+			now := time.Now().UTC().Truncate(time.Second)
+
+			user, err := client.User.Create().SetEmail("queryfail@example.test").SetPasswordHash("hash").
+				SetBalance(10.3).SetRechargedBalance(0.3).SetFrozenRechargedBalance(19.5).Save(ctx)
+			require.NoError(t, err)
+
+			order, err := client.PaymentOrder.Create().
+				SetUserID(user.ID).SetUserEmail(user.Email).SetUserName(user.Username).
+				SetAmount(20).SetBalanceAmount(19.5).SetBalanceStatus(walletStatusFrozen).SetPayAmount(1).
+				SetRechargeCode("QUERYFAIL-FROZEN").SetOutTradeNo("sub2_queryfail_frozen").
+				SetPaymentType(payment.TypeWxpay).SetPaymentTradeNo("").
+				SetOrderType(payment.OrderTypeSubscription).SetSubscriptionGroupID(1).SetSubscriptionDays(30).
+				SetStatus(OrderStatusPending).SetExpiresAt(now.Add(-time.Hour)).
+				SetClientIP("127.0.0.1").SetSrcHost("example.test").Save(ctx)
+			require.NoError(t, err)
+
+			prov := &paymentOrderLifecycleQueryProvider{key: payment.TypeWxpay, queryErr: tc.queryErr, resp: nil}
+			registry := payment.NewRegistry()
+			registry.Register(prov)
+
+			svc := &PaymentService{
+				entClient: client, registry: registry, providersLoaded: true,
+				walletClock: func() time.Time { return now },
+			}
+
+			_, cancelErr := svc.CancelOrder(ctx, order.ID, user.ID)
+			require.Equal(t, "PAYMENT_STATUS_UNCONFIRMED", infraerrors.Reason(cancelErr))
+			_, adminErr := svc.AdminCancelOrder(ctx, order.ID)
+			require.Equal(t, "PAYMENT_STATUS_UNCONFIRMED", infraerrors.Reason(adminErr))
+			n, expireErr := svc.ExpireTimedOutOrders(ctx)
+			require.NoError(t, expireErr)
+			require.Zero(t, n)
+
+			stored, err := client.PaymentOrder.Get(ctx, order.ID)
+			require.NoError(t, err)
+			require.Equal(t, OrderStatusPending, stored.Status)
+			require.Equal(t, walletStatusFrozen, stored.BalanceStatus)
 		})
 	}
 }

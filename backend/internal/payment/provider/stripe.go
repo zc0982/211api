@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -151,6 +152,9 @@ func (s *Stripe) QueryOrder(ctx context.Context, tradeNo string) (*payment.Query
 
 	pi, err := s.sc.V1PaymentIntents.Retrieve(ctx, tradeNo, nil)
 	if err != nil {
+		if isStripePaymentIntentNotFound(err) {
+			return nil, fmt.Errorf("%w: stripe query order: %w", payment.ErrOrderNotFound, err)
+		}
 		return nil, fmt.Errorf("stripe query order: %w", err)
 	}
 
@@ -413,9 +417,22 @@ func (s *Stripe) CancelPayment(ctx context.Context, tradeNo string) error {
 
 	_, err := s.sc.V1PaymentIntents.Cancel(ctx, tradeNo, nil)
 	if err != nil {
+		if isStripePaymentIntentNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("stripe cancel payment: %w", err)
 	}
 	return nil
+}
+
+func isStripePaymentIntentNotFound(err error) bool {
+	var apiErr *stripe.Error
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.HTTPStatusCode == http.StatusNotFound &&
+		apiErr.Code == stripe.ErrorCodeResourceMissing &&
+		strings.Contains(strings.ToLower(apiErr.Msg), "no such payment_intent")
 }
 
 // Ensure interface compliance.

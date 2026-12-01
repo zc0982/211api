@@ -484,7 +484,15 @@ const amount = ref<number | null>(null)
 const selectedMethod = ref('')
 const selectedPlan = ref<SubscriptionPlan | null>(null)
 const useBalance = ref(false)
+const subscriptionCheckoutKey = ref('')
 const previewImage = ref('')
+
+function nextSubscriptionCheckoutKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `subw_${crypto.randomUUID()}`
+  }
+  return `subw_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`
+}
 
 const paymentPhase = ref<'select' | 'paying'>('select')
 
@@ -496,6 +504,7 @@ interface CreateOrderOptions {
   mobileQrFallbackAttempted?: boolean
   useBalance?: boolean
   expectedQuote?: { balance_amount: number; pay_amount: number; currency: string }
+  idempotencyKey?: string
 }
 
 interface WeixinJSBridgeLike {
@@ -869,8 +878,9 @@ const deductibleBalance = computed(() => Math.max(0, checkout.value.deductible_b
 const walletTotalBalance = computed(() => checkout.value.total_balance ?? currentBalance.value)
 const onlineAvailable = computed(() => enabledMethods.value.some(type => visibleMethods.value[type]?.available !== false))
 
-watch([() => selectedPlan.value?.id, () => deductibleBalance.value > 0], ([, canDeduct]) => {
+watch([() => selectedPlan.value?.id, () => deductibleBalance.value > 0], ([planId, canDeduct]) => {
   useBalance.value = canDeduct
+  subscriptionCheckoutKey.value = planId ? nextSubscriptionCheckoutKey() : ''
 })
 
 function quoteForMethod(type: string) {
@@ -983,6 +993,13 @@ async function handleSubmitRecharge() {
 
 async function confirmSubscribe() {
   if (!selectedPlan.value || !canSubmitSubscription.value || submitting.value) return
+  let idempotencyKey: string | undefined
+  if (subscriptionQuote.value.walletOnly) {
+    if (!subscriptionCheckoutKey.value) {
+      subscriptionCheckoutKey.value = nextSubscriptionCheckoutKey()
+    }
+    idempotencyKey = subscriptionCheckoutKey.value
+  }
   await createOrder(selectedPlan.value.price, 'subscription', selectedPlan.value.id, {
     paymentType: subscriptionQuote.value.walletOnly ? 'balance' : selectedMethod.value,
     useBalance: useBalance.value && deductibleBalance.value > 0,
@@ -991,6 +1008,7 @@ async function confirmSubscribe() {
       pay_amount: subscriptionQuote.value.gatewayAmount,
       currency: subscriptionQuote.value.walletOnly ? 'USD' : selectedCurrency.value,
     },
+    idempotencyKey,
   })
 }
 
@@ -1014,6 +1032,9 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     })
     if (options.expectedQuote) {
       payload.expected_quote = options.expectedQuote
+    }
+    if (options.idempotencyKey) {
+      payload.idempotency_key = options.idempotencyKey
     }
     if (options.openid) {
       payload.openid = options.openid
@@ -1078,6 +1099,7 @@ async function createOrder(orderAmount: number, orderType: OrderType, planId?: n
     }
 
     if (decision.kind === 'completed') {
+      subscriptionCheckoutKey.value = ''
       paymentState.value = decision.paymentState
       await onPaymentSuccess()
       return

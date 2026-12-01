@@ -125,6 +125,11 @@ func OutTradeNo(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldOutTradeNo, v))
 }
 
+// ClientIdempotencyKey applies equality check predicate on the "client_idempotency_key" field. It's identical to ClientIdempotencyKeyEQ.
+func ClientIdempotencyKey(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldClientIdempotencyKey, v))
+}
+
 // PaymentType applies equality check predicate on the "payment_type" field. It's identical to PaymentTypeEQ.
 func PaymentType(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldPaymentType, v))
@@ -983,6 +988,71 @@ func OutTradeNoEqualFold(v string) predicate.PaymentOrder {
 // OutTradeNoContainsFold applies the ContainsFold predicate on the "out_trade_no" field.
 func OutTradeNoContainsFold(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldContainsFold(FieldOutTradeNo, v))
+}
+
+// ClientIdempotencyKeyEQ applies the EQ predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyNEQ applies the NEQ predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyNEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyIn applies the In predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldClientIdempotencyKey, vs...))
+}
+
+// ClientIdempotencyKeyNotIn applies the NotIn predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyNotIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldClientIdempotencyKey, vs...))
+}
+
+// ClientIdempotencyKeyGT applies the GT predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyGT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyGTE applies the GTE predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyGTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyLT applies the LT predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyLT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyLTE applies the LTE predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyLTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyContains applies the Contains predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyContains(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContains(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyHasPrefix applies the HasPrefix predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyHasPrefix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasPrefix(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyHasSuffix applies the HasSuffix predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyHasSuffix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasSuffix(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyEqualFold applies the EqualFold predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyEqualFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEqualFold(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyContainsFold applies the ContainsFold predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyContainsFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContainsFold(FieldClientIdempotencyKey, v))
 }
 
 // PaymentTypeEQ applies the EQ predicate on the "payment_type" field.

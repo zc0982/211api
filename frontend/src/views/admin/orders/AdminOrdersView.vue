@@ -122,6 +122,13 @@
       @close="reconcileDetails = null"
       @submit="resolveRefundReconciliation"
     />
+    <AdminWalletHoldReleaseDialog
+      v-if="forceReleaseOrder"
+      :order="forceReleaseOrder"
+      :submitting="forceReleaseSubmitting"
+      @close="forceReleaseOrder = null"
+      @submit="handleForceReleaseWalletHold"
+    />
   </AppLayout>
 </template>
 
@@ -141,6 +148,7 @@ import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AdminRefundDialog from '@/components/admin/payment/AdminRefundDialog.vue'
 import AdminRefundReconcileDialog from '@/components/admin/payment/AdminRefundReconcileDialog.vue'
+import AdminWalletHoldReleaseDialog from '@/components/admin/payment/AdminWalletHoldReleaseDialog.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
 import { currencySymbol, formatOrderPaymentAmount } from '@/components/payment/currency'
@@ -177,6 +185,8 @@ const refundQueryingIds = ref(new Set<number>())
 const reconcileDetails = ref<RefundReconciliation | null>(null)
 const reconcileLoading = ref(false)
 const reconcileSubmitting = ref(false)
+const forceReleaseOrder = ref<PaymentOrder | null>(null)
+const forceReleaseSubmitting = ref(false)
 const orderAuditLogs = ref<AuditLog[]>([])
 const creditedAmountSymbol = currencySymbol('USD')
 
@@ -246,7 +256,30 @@ async function showOrderDetail(order: PaymentOrder) {
 
 async function handleCancelOrder(order: PaymentOrder) {
   try { await adminPaymentAPI.cancelOrder(order.id); appStore.showSuccess(t('payment.admin.orderCancelled')); loadOrders() }
-  catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
+  catch (err: unknown) {
+    const apiErr = err as { reason?: string } | null
+    if (apiErr?.reason === 'PAYMENT_STATUS_UNCONFIRMED' && order.balance_status === 'FROZEN') {
+      forceReleaseOrder.value = order
+      return
+    }
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  }
+}
+
+async function handleForceReleaseWalletHold(reason: string) {
+  if (!forceReleaseOrder.value || forceReleaseSubmitting.value) return
+  forceReleaseSubmitting.value = true
+  try {
+    await adminPaymentAPI.forceReleaseWalletHold(forceReleaseOrder.value.id, { reason })
+    forceReleaseOrder.value = null
+    appStore.showSuccess(t('payment.wallet.forceReleaseSaved'))
+    await loadOrders()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+    await loadOrders()
+  } finally {
+    forceReleaseSubmitting.value = false
+  }
 }
 
 async function handleRetryOrder(order: PaymentOrder) {

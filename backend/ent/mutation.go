@@ -30285,6 +30285,7 @@ type PaymentOrderMutation struct {
 	addsettled_refund_amount *float64
 	recharge_code            *string
 	out_trade_no             *string
+	client_idempotency_key   *string
 	payment_type             *string
 	payment_trade_no         *string
 	pay_url                  *string
@@ -31074,6 +31075,42 @@ func (m *PaymentOrderMutation) OldOutTradeNo(ctx context.Context) (v string, err
 // ResetOutTradeNo resets all changes to the "out_trade_no" field.
 func (m *PaymentOrderMutation) ResetOutTradeNo() {
 	m.out_trade_no = nil
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (m *PaymentOrderMutation) SetClientIdempotencyKey(s string) {
+	m.client_idempotency_key = &s
+}
+
+// ClientIdempotencyKey returns the value of the "client_idempotency_key" field in the mutation.
+func (m *PaymentOrderMutation) ClientIdempotencyKey() (r string, exists bool) {
+	v := m.client_idempotency_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientIdempotencyKey returns the old "client_idempotency_key" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldClientIdempotencyKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientIdempotencyKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientIdempotencyKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientIdempotencyKey: %w", err)
+	}
+	return oldValue.ClientIdempotencyKey, nil
+}
+
+// ResetClientIdempotencyKey resets all changes to the "client_idempotency_key" field.
+func (m *PaymentOrderMutation) ResetClientIdempotencyKey() {
+	m.client_idempotency_key = nil
 }
 
 // SetPaymentType sets the "payment_type" field.
@@ -32583,7 +32620,7 @@ func (m *PaymentOrderMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PaymentOrderMutation) Fields() []string {
-	fields := make([]string, 0, 45)
+	fields := make([]string, 0, 46)
 	if m.user != nil {
 		fields = append(fields, paymentorder.FieldUserID)
 	}
@@ -32625,6 +32662,9 @@ func (m *PaymentOrderMutation) Fields() []string {
 	}
 	if m.out_trade_no != nil {
 		fields = append(fields, paymentorder.FieldOutTradeNo)
+	}
+	if m.client_idempotency_key != nil {
+		fields = append(fields, paymentorder.FieldClientIdempotencyKey)
 	}
 	if m.payment_type != nil {
 		fields = append(fields, paymentorder.FieldPaymentType)
@@ -32755,6 +32795,8 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.RechargeCode()
 	case paymentorder.FieldOutTradeNo:
 		return m.OutTradeNo()
+	case paymentorder.FieldClientIdempotencyKey:
+		return m.ClientIdempotencyKey()
 	case paymentorder.FieldPaymentType:
 		return m.PaymentType()
 	case paymentorder.FieldPaymentTradeNo:
@@ -32854,6 +32896,8 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldRechargeCode(ctx)
 	case paymentorder.FieldOutTradeNo:
 		return m.OldOutTradeNo(ctx)
+	case paymentorder.FieldClientIdempotencyKey:
+		return m.OldClientIdempotencyKey(ctx)
 	case paymentorder.FieldPaymentType:
 		return m.OldPaymentType(ctx)
 	case paymentorder.FieldPaymentTradeNo:
@@ -33022,6 +33066,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetOutTradeNo(v)
+		return nil
+	case paymentorder.FieldClientIdempotencyKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientIdempotencyKey(v)
 		return nil
 	case paymentorder.FieldPaymentType:
 		v, ok := value.(string)
@@ -33582,6 +33633,9 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 		return nil
 	case paymentorder.FieldOutTradeNo:
 		m.ResetOutTradeNo()
+		return nil
+	case paymentorder.FieldClientIdempotencyKey:
+		m.ResetClientIdempotencyKey()
 		return nil
 	case paymentorder.FieldPaymentType:
 		m.ResetPaymentType()

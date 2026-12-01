@@ -171,6 +171,20 @@ func (_c *PaymentOrderCreate) SetNillableOutTradeNo(v *string) *PaymentOrderCrea
 	return _c
 }
 
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (_c *PaymentOrderCreate) SetClientIdempotencyKey(v string) *PaymentOrderCreate {
+	_c.mutation.SetClientIdempotencyKey(v)
+	return _c
+}
+
+// SetNillableClientIdempotencyKey sets the "client_idempotency_key" field if the given value is not nil.
+func (_c *PaymentOrderCreate) SetNillableClientIdempotencyKey(v *string) *PaymentOrderCreate {
+	if v != nil {
+		_c.SetClientIdempotencyKey(*v)
+	}
+	return _c
+}
+
 // SetPaymentType sets the "payment_type" field.
 func (_c *PaymentOrderCreate) SetPaymentType(v string) *PaymentOrderCreate {
 	_c.mutation.SetPaymentType(v)
@@ -621,6 +635,10 @@ func (_c *PaymentOrderCreate) defaults() {
 		v := paymentorder.DefaultOutTradeNo
 		_c.mutation.SetOutTradeNo(v)
 	}
+	if _, ok := _c.mutation.ClientIdempotencyKey(); !ok {
+		v := paymentorder.DefaultClientIdempotencyKey
+		_c.mutation.SetClientIdempotencyKey(v)
+	}
 	if _, ok := _c.mutation.OrderType(); !ok {
 		v := paymentorder.DefaultOrderType
 		_c.mutation.SetOrderType(v)
@@ -712,6 +730,14 @@ func (_c *PaymentOrderCreate) check() error {
 	if v, ok := _c.mutation.OutTradeNo(); ok {
 		if err := paymentorder.OutTradeNoValidator(v); err != nil {
 			return &ValidationError{Name: "out_trade_no", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.out_trade_no": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.ClientIdempotencyKey(); !ok {
+		return &ValidationError{Name: "client_idempotency_key", err: errors.New(`ent: missing required field "PaymentOrder.client_idempotency_key"`)}
+	}
+	if v, ok := _c.mutation.ClientIdempotencyKey(); ok {
+		if err := paymentorder.ClientIdempotencyKeyValidator(v); err != nil {
+			return &ValidationError{Name: "client_idempotency_key", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.client_idempotency_key": %w`, err)}
 		}
 	}
 	if _, ok := _c.mutation.PaymentType(); !ok {
@@ -881,6 +907,10 @@ func (_c *PaymentOrderCreate) createSpec() (*PaymentOrder, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.OutTradeNo(); ok {
 		_spec.SetField(paymentorder.FieldOutTradeNo, field.TypeString, value)
 		_node.OutTradeNo = value
+	}
+	if value, ok := _c.mutation.ClientIdempotencyKey(); ok {
+		_spec.SetField(paymentorder.FieldClientIdempotencyKey, field.TypeString, value)
+		_node.ClientIdempotencyKey = value
 	}
 	if value, ok := _c.mutation.PaymentType(); ok {
 		_spec.SetField(paymentorder.FieldPaymentType, field.TypeString, value)
@@ -1288,6 +1318,18 @@ func (u *PaymentOrderUpsert) SetOutTradeNo(v string) *PaymentOrderUpsert {
 // UpdateOutTradeNo sets the "out_trade_no" field to the value that was provided on create.
 func (u *PaymentOrderUpsert) UpdateOutTradeNo() *PaymentOrderUpsert {
 	u.SetExcluded(paymentorder.FieldOutTradeNo)
+	return u
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (u *PaymentOrderUpsert) SetClientIdempotencyKey(v string) *PaymentOrderUpsert {
+	u.Set(paymentorder.FieldClientIdempotencyKey, v)
+	return u
+}
+
+// UpdateClientIdempotencyKey sets the "client_idempotency_key" field to the value that was provided on create.
+func (u *PaymentOrderUpsert) UpdateClientIdempotencyKey() *PaymentOrderUpsert {
+	u.SetExcluded(paymentorder.FieldClientIdempotencyKey)
 	return u
 }
 
@@ -2083,6 +2125,20 @@ func (u *PaymentOrderUpsertOne) SetOutTradeNo(v string) *PaymentOrderUpsertOne {
 func (u *PaymentOrderUpsertOne) UpdateOutTradeNo() *PaymentOrderUpsertOne {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.UpdateOutTradeNo()
+	})
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (u *PaymentOrderUpsertOne) SetClientIdempotencyKey(v string) *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetClientIdempotencyKey(v)
+	})
+}
+
+// UpdateClientIdempotencyKey sets the "client_idempotency_key" field to the value that was provided on create.
+func (u *PaymentOrderUpsertOne) UpdateClientIdempotencyKey() *PaymentOrderUpsertOne {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateClientIdempotencyKey()
 	})
 }
 
@@ -3127,6 +3183,20 @@ func (u *PaymentOrderUpsertBulk) SetOutTradeNo(v string) *PaymentOrderUpsertBulk
 func (u *PaymentOrderUpsertBulk) UpdateOutTradeNo() *PaymentOrderUpsertBulk {
 	return u.Update(func(s *PaymentOrderUpsert) {
 		s.UpdateOutTradeNo()
+	})
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (u *PaymentOrderUpsertBulk) SetClientIdempotencyKey(v string) *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.SetClientIdempotencyKey(v)
+	})
+}
+
+// UpdateClientIdempotencyKey sets the "client_idempotency_key" field to the value that was provided on create.
+func (u *PaymentOrderUpsertBulk) UpdateClientIdempotencyKey() *PaymentOrderUpsertBulk {
+	return u.Update(func(s *PaymentOrderUpsert) {
+		s.UpdateClientIdempotencyKey()
 	})
 }
 

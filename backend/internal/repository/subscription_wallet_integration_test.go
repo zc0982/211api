@@ -32,6 +32,11 @@ func newWalletPaymentTest(t *testing.T) (*dbent.Client, *service.PaymentService,
 	group := mustCreateGroup(t, client, &service.Group{Name: uuid.NewString(), SubscriptionType: service.SubscriptionTypeSubscription, RateMultiplier: 1})
 	plan, err := client.SubscriptionPlan.Create().SetName("Local wallet plan").SetPrice(20).SetGroupID(group.ID).Save(ctx)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		// Hard-delete via SQL so Ent's soft-delete hook does not leave behind
+		// revoked user_subscriptions rows visible to UserSubscriptionRepoSuite.
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM user_subscriptions WHERE group_id = $1", group.ID)
+	})
 	subs := service.NewSubscriptionService(groups, NewUserSubscriptionRepository(client), nil, client, nil)
 	t.Cleanup(subs.Stop)
 	redeemer := service.NewRedeemService(NewRedeemCodeRepository(client), users, subs, nil, nil, client, nil, nil)

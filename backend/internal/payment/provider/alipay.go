@@ -251,12 +251,18 @@ func (a *Alipay) QueryOrder(ctx context.Context, tradeNo string) (*payment.Query
 	result, err := client.TradeQuery(ctx, alipay.TradeQuery{OutTradeNo: tradeNo})
 	if err != nil {
 		if isTradeNotExist(err) {
-			return &payment.QueryOrderResponse{
-				TradeNo: tradeNo,
-				Status:  payment.ProviderStatusPending,
-			}, nil
+			return nil, fmt.Errorf("%w: alipay TradeQuery: %w", payment.ErrOrderNotFound, err)
 		}
 		return nil, fmt.Errorf("alipay TradeQuery: %w", err)
+	}
+	if result == nil {
+		return nil, fmt.Errorf("alipay TradeQuery: empty response")
+	}
+	if result.IsFailure() {
+		if isTradeNotExist(result.Error) {
+			return nil, fmt.Errorf("%w: alipay TradeQuery: %w", payment.ErrOrderNotFound, result.Error)
+		}
+		return nil, fmt.Errorf("alipay TradeQuery: %w", result.Error)
 	}
 
 	status := payment.ProviderStatusPending
@@ -472,12 +478,15 @@ func (a *Alipay) CancelPayment(ctx context.Context, tradeNo string) error {
 		return err
 	}
 
-	_, err = client.TradeClose(ctx, alipay.TradeClose{OutTradeNo: tradeNo})
+	rsp, err := client.TradeClose(ctx, alipay.TradeClose{OutTradeNo: tradeNo})
 	if err != nil {
 		if isTradeNotExist(err) {
 			return nil
 		}
 		return fmt.Errorf("alipay TradeClose: %w", err)
+	}
+	if rsp != nil && rsp.IsFailure() && !isTradeNotExist(rsp.Error) {
+		return fmt.Errorf("alipay TradeClose: %w", rsp.Error)
 	}
 	return nil
 }

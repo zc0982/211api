@@ -212,6 +212,9 @@ func (a *Airwallex) QueryOrder(ctx context.Context, tradeNo string) (*payment.Qu
 
 	var intent airwallexPaymentIntent
 	if err := a.doJSON(ctx, http.MethodGet, "/pa/payment_intents/"+url.PathEscape(intentID), token, nil, &intent); err != nil {
+		if isAirwallexPaymentIntentNotFound(err) {
+			return nil, fmt.Errorf("%w: airwallex query order: %w", payment.ErrOrderNotFound, err)
+		}
 		return nil, fmt.Errorf("airwallex query order: %w", err)
 	}
 	return &payment.QueryOrderResponse{
@@ -395,6 +398,9 @@ func (a *Airwallex) CancelPayment(ctx context.Context, tradeNo string) error {
 	}
 	var intent airwallexPaymentIntent
 	if err := a.doJSON(ctx, http.MethodPost, "/pa/payment_intents/"+url.PathEscape(intentID)+"/cancel", token, nil, &intent); err != nil {
+		if isAirwallexPaymentIntentNotFound(err) {
+			return nil
+		}
 		return fmt.Errorf("airwallex cancel payment: %w", err)
 	}
 	return nil
@@ -507,7 +513,11 @@ func (a *Airwallex) doJSON(ctx context.Context, method, path, token string, payl
 		return err
 	}
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		return &airwallexHTTPError{status: status, summary: summarizeAirwallexResponse(body)}
+		var errBody struct {
+			Code string `json:"code"`
+		}
+		_ = json.Unmarshal(body, &errBody)
+		return &airwallexHTTPError{status: status, code: strings.TrimSpace(errBody.Code), summary: summarizeAirwallexResponse(body)}
 	}
 	if out == nil || len(bytes.TrimSpace(body)) == 0 {
 		return nil
@@ -520,10 +530,18 @@ func (a *Airwallex) doJSON(ctx context.Context, method, path, token string, payl
 
 type airwallexHTTPError struct {
 	status  int
+	code    string
 	summary string
 }
 
 func (e *airwallexHTTPError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.status, e.summary) }
+
+func isAirwallexPaymentIntentNotFound(err error) bool {
+	var httpErr *airwallexHTTPError
+	return errors.As(err, &httpErr) &&
+		httpErr.status == http.StatusNotFound &&
+		strings.EqualFold(httpErr.code, "resource_not_found")
+}
 
 func airwallexRefundLookupError(err error) error {
 	var httpErr *airwallexHTTPError

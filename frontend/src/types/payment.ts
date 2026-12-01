@@ -197,6 +197,7 @@ export interface CreateOrderRequest {
   plan_id?: number
   use_balance?: boolean
   expected_quote?: { balance_amount: number; pay_amount: number; currency: string }
+  idempotency_key?: string
   return_url?: string
   payment_source?: string
   openid?: string

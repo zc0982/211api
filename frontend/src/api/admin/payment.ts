@@ -130,6 +130,11 @@ export const adminPaymentAPI = {
     return apiClient.post(`/admin/payment/orders/${id}/cancel`)
   },
 
+  /** Force-release a frozen wallet hold on a pending mixed order (JWT admin only) */
+  forceReleaseWalletHold(id: number, data: { reason: string }) {
+    return apiClient.post<{ message: string }>(`/admin/payment/orders/${id}/wallet-hold/release`, data)
+  },
+
   /** Retry recharge for a failed order */
   retryRecharge(id: number) {
     return apiClient.post(`/admin/payment/orders/${id}/retry`)

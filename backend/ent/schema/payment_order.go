@@ -74,6 +74,9 @@ func (PaymentOrder) Fields() []ent.Field {
 		field.String("out_trade_no").
 			MaxLen(64).
 			Default(""),
+		field.String("client_idempotency_key").
+			MaxLen(128).
+			Default(""),
 		field.String("payment_type").
 			MaxLen(30),
 		field.String("payment_trade_no").
@@ -208,6 +211,9 @@ func (PaymentOrder) Indexes() []ent.Index {
 		index.Fields("out_trade_no").
 			Unique().
 			Annotations(entsql.IndexWhere("out_trade_no <> ''")),
+		index.Fields("user_id", "client_idempotency_key").
+			Unique().
+			Annotations(entsql.IndexWhere("client_idempotency_key <> ''")),
 		index.Fields("user_id"),
 		index.Fields("status"),
 		index.Fields("expires_at"),

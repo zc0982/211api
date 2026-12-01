@@ -261,6 +261,7 @@ type CreateOrderRequest struct {
 	PlanID            int64                              `json:"plan_id"`
 	UseBalance        bool                               `json:"use_balance"`
 	ExpectedQuote     *service.SubscriptionCheckoutQuote `json:"expected_quote,omitempty"`
+	IdempotencyKey    string                             `json:"idempotency_key,omitempty"`
 	// IsMobile lets the frontend declare its mobile status directly. When
 	// nil we fall back to User-Agent heuristics (which miss iPadOS / some
 	// embedded browsers that strip the "Mobile" keyword).
@@ -306,6 +307,10 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 	if req.IsMobile != nil {
 		mobile = *req.IsMobile
 	}
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if idempotencyKey == "" {
+		idempotencyKey = strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	}
 	result, err := h.paymentService.CreateOrder(c.Request.Context(), service.CreateOrderRequest{
 		UserID:            subject.UserID,
 		Amount:            req.Amount,
@@ -322,6 +327,7 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		PlanID:            req.PlanID,
 		UseBalance:        req.UseBalance,
 		ExpectedQuote:     req.ExpectedQuote,
+		IdempotencyKey:    idempotencyKey,
 		WechatResumeKey:   resumeKey,
 		WechatOpenIDAppID: wechatOpenIDAppID,
 		Locale:            c.GetHeader("Accept-Language"),

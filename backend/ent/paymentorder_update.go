@@ -279,6 +279,20 @@ func (_u *PaymentOrderUpdate) SetNillableOutTradeNo(v *string) *PaymentOrderUpda
 	return _u
 }
 
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (_u *PaymentOrderUpdate) SetClientIdempotencyKey(v string) *PaymentOrderUpdate {
+	_u.mutation.SetClientIdempotencyKey(v)
+	return _u
+}
+
+// SetNillableClientIdempotencyKey sets the "client_idempotency_key" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableClientIdempotencyKey(v *string) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetClientIdempotencyKey(*v)
+	}
+	return _u
+}
+
 // SetPaymentType sets the "payment_type" field.
 func (_u *PaymentOrderUpdate) SetPaymentType(v string) *PaymentOrderUpdate {
 	_u.mutation.SetPaymentType(v)
@@ -904,6 +918,11 @@ func (_u *PaymentOrderUpdate) check() error {
 			return &ValidationError{Name: "out_trade_no", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.out_trade_no": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		if err := paymentorder.ClientIdempotencyKeyValidator(v); err != nil {
+			return &ValidationError{Name: "client_idempotency_key", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.client_idempotency_key": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.PaymentType(); ok {
 		if err := paymentorder.PaymentTypeValidator(v); err != nil {
 			return &ValidationError{Name: "payment_type", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.payment_type": %w`, err)}
@@ -1034,6 +1053,9 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.OutTradeNo(); ok {
 		_spec.SetField(paymentorder.FieldOutTradeNo, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		_spec.SetField(paymentorder.FieldClientIdempotencyKey, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.PaymentType(); ok {
 		_spec.SetField(paymentorder.FieldPaymentType, field.TypeString, value)
@@ -1489,6 +1511,20 @@ func (_u *PaymentOrderUpdateOne) SetOutTradeNo(v string) *PaymentOrderUpdateOne 
 func (_u *PaymentOrderUpdateOne) SetNillableOutTradeNo(v *string) *PaymentOrderUpdateOne {
 	if v != nil {
 		_u.SetOutTradeNo(*v)
+	}
+	return _u
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (_u *PaymentOrderUpdateOne) SetClientIdempotencyKey(v string) *PaymentOrderUpdateOne {
+	_u.mutation.SetClientIdempotencyKey(v)
+	return _u
+}
+
+// SetNillableClientIdempotencyKey sets the "client_idempotency_key" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableClientIdempotencyKey(v *string) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetClientIdempotencyKey(*v)
 	}
 	return _u
 }
@@ -2131,6 +2167,11 @@ func (_u *PaymentOrderUpdateOne) check() error {
 			return &ValidationError{Name: "out_trade_no", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.out_trade_no": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		if err := paymentorder.ClientIdempotencyKeyValidator(v); err != nil {
+			return &ValidationError{Name: "client_idempotency_key", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.client_idempotency_key": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.PaymentType(); ok {
 		if err := paymentorder.PaymentTypeValidator(v); err != nil {
 			return &ValidationError{Name: "payment_type", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.payment_type": %w`, err)}
@@ -2278,6 +2319,9 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	}
 	if value, ok := _u.mutation.OutTradeNo(); ok {
 		_spec.SetField(paymentorder.FieldOutTradeNo, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		_spec.SetField(paymentorder.FieldClientIdempotencyKey, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.PaymentType(); ok {
 		_spec.SetField(paymentorder.FieldPaymentType, field.TypeString, value)

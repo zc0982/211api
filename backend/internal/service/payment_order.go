@@ -43,6 +43,20 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 	if normalized := NormalizeVisibleMethod(req.PaymentType); normalized != "" {
 		req.PaymentType = normalized
 	}
+	idempotencyKey, err := normalizePaymentIdempotencyKey(req.IdempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	req.IdempotencyKey = idempotencyKey
+	if req.IdempotencyKey != "" {
+		existing, err := s.findIdempotentWalletOrder(ctx, s.entClient, req)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil {
+			return buildPureWalletOrderResponse(existing), nil
+		}
+	}
 	if req.WechatResumeKey != "" {
 		if req.WechatOpenIDAppID == "" {
 			return nil, wechatCheckoutContextChanged()
@@ -99,11 +113,7 @@ func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest
 			if err != nil {
 				return nil, err
 			}
-			return &CreateOrderResponse{
-				OrderID: o.ID, Amount: o.Amount, OutTradeNo: o.OutTradeNo, Currency: "USD",
-				Status: o.Status, ResultType: payment.CreatePaymentResultCompleted, PaymentType: o.PaymentType,
-				BalanceAmount: o.BalanceAmount, BalanceStatus: o.BalanceStatus, ExpiresAt: o.ExpiresAt,
-			}, nil
+			return buildPureWalletOrderResponse(o), nil
 		}
 		if req.walletAvailable <= 0 || req.PaymentType == subscriptionWalletMethod || !cfg.Enabled {
 			return nil, ErrRechargedBalanceNotEnough
@@ -290,6 +300,15 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		if err != nil {
 			return nil, err
 		}
+		if pure && req.IdempotencyKey != "" {
+			existing, err := s.findIdempotentWalletOrder(ctx, tx.Client(), req)
+			if err != nil {
+				return nil, err
+			}
+			if existing != nil {
+				return existing, nil
+			}
+		}
 		if DeductibleRechargedBalance(current.Balance, current.RechargedBalance) != req.walletAvailable {
 			return nil, errWalletQuoteChanged
 		}
@@ -355,6 +374,9 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	if pure {
 		now := time.Now()
 		b.SetStatus(OrderStatusCompleted).SetPaidAt(now).SetCompletedAt(now)
+		if req.IdempotencyKey != "" {
+			b.SetClientIdempotencyKey(req.IdempotencyKey)
+		}
 	}
 	if req.SrcURL != "" {
 		b.SetSrcURL(req.SrcURL)
@@ -375,6 +397,16 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	if err != nil {
 		if req.WechatResumeKey != "" && dbent.IsConstraintError(err) {
 			return nil, duplicateWechatCheckoutError()
+		}
+		if pure && req.IdempotencyKey != "" && dbent.IsConstraintError(err) {
+			_ = tx.Rollback()
+			existing, lookupErr := s.findIdempotentWalletOrder(ctx, s.entClient, req)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if existing != nil {
+				return existing, nil
+			}
 		}
 		return nil, fmt.Errorf("create order: %w", err)
 	}
@@ -408,6 +440,62 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		s.dispatchPaymentFulfillmentNotification(order, "SUBSCRIPTION_SUCCESS")
 	}
 	return order, nil
+}
+
+func buildPureWalletOrderResponse(o *dbent.PaymentOrder) *CreateOrderResponse {
+	return &CreateOrderResponse{
+		OrderID: o.ID, Amount: o.Amount, OutTradeNo: o.OutTradeNo, Currency: "USD",
+		Status: o.Status, ResultType: payment.CreatePaymentResultCompleted, PaymentType: o.PaymentType,
+		BalanceAmount: o.BalanceAmount, BalanceStatus: o.BalanceStatus, ExpiresAt: o.ExpiresAt,
+	}
+}
+
+func normalizePaymentIdempotencyKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return "", nil
+	}
+	if len(key) > 128 {
+		return "", infraerrors.BadRequest("INVALID_IDEMPOTENCY_KEY", "idempotency_key must be at most 128 characters")
+	}
+	for _, ch := range key {
+		switch {
+		case ch >= 'a' && ch <= 'z':
+		case ch >= 'A' && ch <= 'Z':
+		case ch >= '0' && ch <= '9':
+		case ch == '-' || ch == '_' || ch == '.' || ch == ':':
+		default:
+			return "", infraerrors.BadRequest("INVALID_IDEMPOTENCY_KEY", "idempotency_key contains invalid characters")
+		}
+	}
+	return key, nil
+}
+
+func (s *PaymentService) findIdempotentWalletOrder(ctx context.Context, client *dbent.Client, req CreateOrderRequest) (*dbent.PaymentOrder, error) {
+	if req.IdempotencyKey == "" || req.UserID <= 0 {
+		return nil, nil
+	}
+	existing, err := client.PaymentOrder.Query().
+		Where(
+			paymentorder.UserIDEQ(req.UserID),
+			paymentorder.ClientIdempotencyKeyEQ(req.IdempotencyKey),
+		).
+		Only(ctx)
+	if dbent.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lookup idempotent order: %w", err)
+	}
+	planMatches := req.PlanID == 0 || (existing.PlanID != nil && *existing.PlanID == req.PlanID)
+	if existing.OrderType != req.OrderType ||
+		existing.PaymentType != subscriptionWalletMethod ||
+		existing.Status != OrderStatusCompleted ||
+		!req.UseBalance ||
+		!planMatches {
+		return nil, infraerrors.Conflict("IDEMPOTENCY_KEY_CONFLICT", "idempotency key was already used for a different order")
+	}
+	return existing, nil
 }
 
 func wechatCheckoutOutTradeNo(key string) string {

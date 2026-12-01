@@ -93,6 +93,7 @@ type CreateOrderRequest struct {
 	Locale            string
 	UseBalance        bool
 	ExpectedQuote     *SubscriptionCheckoutQuote
+	IdempotencyKey    string
 	WechatResumeKey   string
 	WechatOpenIDAppID string
 	walletAvailable   float64

@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"math"
+	"strconv"
 	"time"
 
 	"entgo.io/ent/dialect"
@@ -211,6 +213,81 @@ func (s *PaymentService) closePaymentOrder(ctx context.Context, o *dbent.Payment
 		s.invalidatePaymentWallet(ctx, o.UserID)
 	}
 	return count, nil
+}
+
+// forceReleaseWalletHoldTx atomically cancels a pending mixed order, releases
+// its frozen recharged balance back to the user, disables late-payment wallet
+// recovery by setting a past recovery deadline, and records the operator audit
+// in the same transaction.
+func (s *PaymentService) forceReleaseWalletHoldTx(ctx context.Context, o *dbent.PaymentOrder, actorID int64, reason string) (string, error) {
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := s.walletNow()
+	// Setting recovery deadline strictly before now ensures any late payment
+	// bypasses the 5-minute recovery branch and is recorded as FAILED /
+	// PAYMENT_AFTER_EXPIRY for gateway refund only, even across migration replays.
+	count, err := tx.PaymentOrder.Update().
+		Where(
+			paymentorder.IDEQ(o.ID),
+			paymentorder.StatusEQ(OrderStatusPending),
+			paymentorder.BalanceStatusEQ(walletStatusFrozen),
+			paymentorder.PaidAtIsNil(),
+		).
+		SetStatus(OrderStatusCancelled).
+		SetBalanceStatus(walletStatusReleased).
+		SetWalletRecoveryDeadline(now.Add(-time.Second)).
+		Save(ctx)
+	if err != nil {
+		return "", fmt.Errorf("force release wallet hold: %w", err)
+	}
+	if count == 0 {
+		current, getErr := tx.PaymentOrder.Get(ctx, o.ID)
+		if getErr != nil {
+			return "", getErr
+		}
+		if current.PaidAt != nil {
+			return checkPaidResultAlreadyPaid, nil
+		}
+		return "", infraerrors.Conflict("CONFLICT", "order wallet hold state changed")
+	}
+	if err := settleSubscriptionWallet(ctx, tx.Client(), o, true); err != nil {
+		return "", err
+	}
+	operator := fmt.Sprintf("admin:%d", actorID)
+	if err := createPaymentAuditLogWithOperatorTx(ctx, tx.Client(), o.ID, "WALLET_HOLD_FORCE_RELEASED", operator, map[string]any{
+		"operator_id":             actorID,
+		"reason":                  reason,
+		"balance_amount":          o.BalanceAmount,
+		"previous_status":         o.Status,
+		"previous_balance_status": o.BalanceStatus,
+		"recovery_disabled":       true,
+	}); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	s.invalidatePaymentWallet(ctx, o.UserID)
+	return checkPaidResultCancelled, nil
+}
+
+func createPaymentAuditLogWithOperatorTx(ctx context.Context, client *dbent.Client, oid int64, action, operator string, detail map[string]any) error {
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return fmt.Errorf("marshal %s audit: %w", action, err)
+	}
+	if _, err := client.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(oid, 10)).
+		SetAction(action).
+		SetDetail(string(raw)).
+		SetOperator(operator).
+		Save(ctx); err != nil {
+		return fmt.Errorf("write %s audit: %w", action, err)
+	}
+	return nil
 }
 
 func (s *PaymentService) assignWalletSubscription(ctx context.Context, client *dbent.Client, o *dbent.PaymentOrder) error {

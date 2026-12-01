@@ -530,8 +530,48 @@ describe('PaymentView subscription confirmation amounts', () => {
     await flushPromises()
     expect(createOrder).toHaveBeenCalledWith(expect.objectContaining({
       payment_type: 'balance', order_type: 'subscription', plan_id: 7, use_balance: true,
+      idempotency_key: expect.stringMatching(/^subw_/),
     }))
     expect(routerPush).toHaveBeenCalledWith(expect.objectContaining({ path: '/payment/result' }))
+  })
+
+  it('reuses the same idempotency_key on pure-wallet retry and rotates it when re-entering confirm', async () => {
+    const wrapper = await mountSubscriptionConfirm({
+      checkout: { payment_enabled: false, deductible_balance: 60, total_balance: 60 },
+      plan: { price: 20 },
+    })
+    createOrder.mockRejectedValueOnce(new Error('network timeout'))
+    createOrder.mockResolvedValueOnce({
+      order_id: 482, out_trade_no: 'sub2_wallet_2', amount: 20, pay_amount: 0,
+      balance_amount: 20, result_type: 'completed', payment_type: 'balance',
+    })
+
+    await wrapper.get('.console-summary__pay').trigger('click')
+    await flushPromises()
+    await wrapper.get('.console-summary__pay').trigger('click')
+    await flushPromises()
+
+    expect(createOrder).toHaveBeenCalledTimes(2)
+    const firstKey = createOrder.mock.calls[0][0].idempotency_key
+    const secondKey = createOrder.mock.calls[1][0].idempotency_key
+    expect(firstKey).toMatch(/^subw_/)
+    expect(secondKey).toBe(firstKey)
+
+    // Back to plan list and re-selecting rotates to a fresh key
+    await wrapper.get('.console-subscribe-back').trigger('click')
+    await flushPromises()
+    wrapper.getComponent(SubscriptionPlanCard).vm.$emit('select', checkoutInfoWithPlansFixture({ plan: { price: 20 } }).data.plans[0])
+    await flushPromises()
+    createOrder.mockResolvedValueOnce({
+      order_id: 483, out_trade_no: 'sub2_wallet_3', amount: 20, pay_amount: 0,
+      balance_amount: 20, result_type: 'completed', payment_type: 'balance',
+    })
+    await wrapper.get('.console-summary__pay').trigger('click')
+    await flushPromises()
+
+    const thirdKey = createOrder.mock.calls[2][0].idempotency_key
+    expect(thirdKey).toMatch(/^subw_/)
+    expect(thirdKey).not.toBe(firstKey)
   })
 
   it('excludes promotional balance, requires an online method and supports turning off mixed payment', async () => {

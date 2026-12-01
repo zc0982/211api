@@ -142,6 +142,9 @@ func TestEntSoftDelete_UserSubscription_DefaultFilterAndSkip(t *testing.T) {
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 	require.NoError(t, repo.Create(ctx, sub), "create user subscription")
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM user_subscriptions WHERE id = $1", sub.ID)
+	})
 
 	require.NoError(t, repo.Delete(ctx, sub.ID), "soft delete user subscription")
 
@@ -174,6 +177,9 @@ func TestEntSoftDelete_UserSubscription_DeleteIdempotent(t *testing.T) {
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 	require.NoError(t, repo.Create(ctx, sub), "create user subscription")
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM user_subscriptions WHERE id = $1", sub.ID)
+	})
 
 	require.NoError(t, repo.Delete(ctx, sub.ID), "first delete")
 	require.NoError(t, repo.Delete(ctx, sub.ID), "second delete should be idempotent")
@@ -196,6 +202,9 @@ func TestEntSoftDelete_UserSubscription_ListExcludesDeleted(t *testing.T) {
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 	require.NoError(t, repo.Create(ctx, sub1), "create subscription 1")
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM user_subscriptions WHERE id = $1", sub1.ID)
+	})
 
 	sub2 := &service.UserSubscription{
 		UserID:    u.ID,
@@ -204,6 +213,9 @@ func TestEntSoftDelete_UserSubscription_ListExcludesDeleted(t *testing.T) {
 		ExpiresAt: time.Now().Add(24 * time.Hour),
 	}
 	require.NoError(t, repo.Create(ctx, sub2), "create subscription 2")
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM user_subscriptions WHERE id = $1", sub2.ID)
+	})
 
 	// 软删除 sub1
 	require.NoError(t, repo.Delete(ctx, sub1.ID), "soft delete subscription 1")

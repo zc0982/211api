@@ -5,6 +5,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/modelPlaza/__tests__/PlazaModelPricingTable.spec.ts \
 	src/components/payment/__tests__/PaymentProviderDialog.spec.ts \
 	src/components/admin/payment/__tests__/AdminRefundReconcileDialog.spec.ts \
+	src/components/admin/payment/__tests__/AdminWalletHoldReleaseDialog.spec.ts \
 	src/utils/__tests__/intervalPrices.spec.ts \
 	src/api/__tests__/admin.emailBlacklist.spec.ts \
 	src/api/__tests__/admin.accounts.upstreamBillingProbe.spec.ts \

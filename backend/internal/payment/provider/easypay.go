@@ -377,6 +377,9 @@ func (e *EasyPay) queryOrder(ctx context.Context, outTradeNo string) (*easyPayQu
 	// may accompany it.
 	if resp.Code != nil && !easyPayResponseCodeIsSuccess(resp.Code, easypayCodeSuccess) {
 		msg := strings.TrimSpace(resp.Msg)
+		if isEasyPayOrderNotFoundMsg(msg) {
+			return nil, fmt.Errorf("%w: easypay query failed: %s", payment.ErrOrderNotFound, msg)
+		}
 		if msg == "" {
 			msg = summarizeEasyPayResponse(body)
 		}
@@ -571,16 +574,47 @@ func cloneStringMap(in map[string]string) map[string]string {
 	return out
 }
 
+func isEasyPayOrderNotFoundMsg(msg string) bool {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return false
+	}
+	// Require explicit order wording so configuration errors such as
+	// "商户不存在", "merchant does not exist", or "account does not exist"
+	// are never misclassified as an absent order.
+	for _, phrase := range []string{
+		"订单号不存在",
+		"订单编号不存在",
+		"订单不存在",
+		"商户订单号不存在",
+		"商户订单不存在",
+		"查无此订单",
+	} {
+		if strings.Contains(trimmed, phrase) {
+			return true
+		}
+	}
+	lower := strings.ToLower(strings.Join(strings.Fields(trimmed), " "))
+	for _, phrase := range []string{
+		"order not found",
+		"order does not exist",
+		"order not exist",
+		"order_not_found",
+		"order_not_exist",
+		"ordernotexist",
+	} {
+		if strings.Contains(lower, phrase) {
+			return true
+		}
+	}
+	return false
+}
+
 func isEasyPayRefundOrderNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
-	msg := err.Error()
-	lower := strings.ToLower(msg)
-	return strings.Contains(msg, "订单编号不存在") ||
-		strings.Contains(msg, "订单不存在") ||
-		strings.Contains(lower, "order not found") ||
-		strings.Contains(lower, "not exist")
+	return isEasyPayOrderNotFoundMsg(err.Error())
 }
 
 func parseEasyPayRefundResponse(status int, body []byte, successCode int) error {

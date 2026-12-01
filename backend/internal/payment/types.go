@@ -15,6 +15,11 @@ var ErrRefundRejected = errors.New("refund was not accepted")
 // ErrRefundLookupUnavailable means the transport could not obtain a usable reply.
 var ErrRefundLookupUnavailable = errors.New("refund lookup is temporarily unavailable")
 
+// ErrOrderNotFound means the upstream gateway explicitly confirmed that no
+// order exists for the queried reference. Callers must distinguish this from
+// transport, credential, or merchant lookup failures.
+var ErrOrderNotFound = errors.New("gateway order not found")
+
 // PaymentType represents a supported payment method.
 type PaymentType = string
 
