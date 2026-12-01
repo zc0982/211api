@@ -4,8 +4,21 @@ package payment
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrRefundRejected means the gateway declined the request or the provider
+// could establish that it never sent a refund.
+var ErrRefundRejected = errors.New("refund was not accepted")
+
+// ErrRefundLookupUnavailable means the transport could not obtain a usable reply.
+var ErrRefundLookupUnavailable = errors.New("refund lookup is temporarily unavailable")
+
+// ErrOrderNotFound means the upstream gateway explicitly confirmed that no
+// order exists for the queried reference. Callers must distinguish this from
+// transport, credential, or merchant lookup failures.
+var ErrOrderNotFound = errors.New("gateway order not found")
 
 // PaymentType represents a supported payment method.
 type PaymentType = string
@@ -122,6 +135,7 @@ type CreatePaymentResultType = string
 
 const (
 	CreatePaymentResultOrderCreated  CreatePaymentResultType = "order_created"
+	CreatePaymentResultCompleted     CreatePaymentResultType = "completed"
 	CreatePaymentResultOAuthRequired CreatePaymentResultType = "oauth_required"
 	CreatePaymentResultJSAPIReady    CreatePaymentResultType = "jsapi_ready"
 )
@@ -182,36 +196,71 @@ type PaymentNotification struct {
 
 // RefundRequest contains the parameters for requesting a refund.
 type RefundRequest struct {
-	TradeNo string
-	OrderID string
-	Amount  string // Refund amount formatted to 2 decimal places
-	Reason  string
+	TradeNo   string
+	OrderID   string
+	Amount    string // Refund amount formatted to 2 decimal places
+	Reason    string
+	Sequence  string // Settled refund cents before this attempt, for successive partial refunds.
+	AttemptID string // Persisted local refund attempt identity.
 }
 
 // RefundQueryRequest contains identifiers needed to query a previously
 // requested refund.
 type RefundQueryRequest struct {
-	TradeNo  string
-	OrderID  string
-	RefundID string
-	Amount   string
+	TradeNo   string
+	OrderID   string
+	RefundID  string
+	Amount    string
+	AttemptID string
 	// RequestedAt 为退款进入 pending 的时间；零值表示未知。
 	RequestedAt time.Time
+}
+
+// RefundRequestIdentifier describes a lookup ID known before submitting.
+type RefundRequestIdentifier interface {
+	RefundRequestID(RefundRequest) string
+}
+
+// RefundMerchantReference exposes the request reference used in a merchant's records.
+type RefundMerchantReference interface {
+	MerchantRefundReference(RefundRequest) string
 }
 
 // RefundResponse is returned after a refund request.
 type RefundResponse struct {
 	RefundID string
 	Status   string // "success", "pending", "failed"
+	// AttemptNotFound means a complete query found no matching refund yet.
+	// It does not establish that the gateway rejected the request.
+	AttemptNotFound  bool
+	EvidenceConflict *RefundEvidenceConflict
+}
+
+// RefundEvidenceConflict describes a gateway refund record that cannot be
+// matched to the original attempt. It is evidence of a record, never absence.
+type RefundEvidenceConflict struct {
+	Provider  string `json:"provider"`
+	RefundID  string `json:"refundID,omitempty"`
+	RequestID string `json:"requestID,omitempty"`
+	TradeNo   string `json:"tradeNo,omitempty"`
+	Amount    string `json:"amount,omitempty"`
+	Currency  string `json:"currency,omitempty"`
+	Status    string `json:"status,omitempty"`
+}
+
+func (e *RefundEvidenceConflict) Error() string {
+	return e.Provider + " refund does not match the recorded attempt"
 }
 
 // InstanceSelection holds the selected provider instance and its decrypted config.
 type InstanceSelection struct {
-	InstanceID     string
-	ProviderKey    string // Provider key of the selected instance (e.g. "alipay", "easypay")
-	Config         map[string]string
-	SupportedTypes string // Comma-separated list of supported payment types from the instance
-	PaymentMode    string // Payment display mode: "qrcode", "redirect", "popup"
+	SubscriptionQuote *SubscriptionChannelQuote
+	ConfigUpdatedAt   time.Time
+	InstanceID        string
+	ProviderKey       string // Provider key of the selected instance (e.g. "alipay", "easypay")
+	Config            map[string]string
+	SupportedTypes    string // Comma-separated list of supported payment types from the instance
+	PaymentMode       string // Payment display mode: "qrcode", "redirect", "popup"
 }
 
 // Provider defines the interface that all payment providers must implement.
@@ -237,6 +286,13 @@ type Provider interface {
 type RefundQueryProvider interface {
 	Provider
 	QueryRefund(ctx context.Context, req RefundQueryRequest) (*RefundResponse, error)
+}
+
+// RefundReplayProvider permits replay of an identical request during a bounded
+// idempotency window. The binding must match the credential used on first send.
+type RefundReplayProvider interface {
+	RefundQueryProvider
+	RefundReplayPolicy() (binding string, window time.Duration)
 }
 
 // NotificationConfirmer extends Provider for gateways whose verified

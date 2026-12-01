@@ -63,7 +63,7 @@
             </span>
             <span class="console-mobile-record-meta console-orders-mobile-no">
               <span class="font-mono" data-testid="order-no">{{ row.out_trade_no }}</span>
-              <span class="font-mono console-orders__amount console-orders-mobile-pay">{{ payAmountText(row) }}</span>
+              <span class="font-mono console-orders__amount console-orders-mobile-pay">{{ payAmountText(row) }}<small v-if="walletAmountLine(row)" class="console-orders-sub">{{ walletAmountLine(row) }}</small></span>
             </span>
             <span class="console-mobile-record-meta">
               <span><span class="font-mono">{{ formatDateTimeToMinute(row.created_at) }}</span> · {{ methodLabel(row) }}</span>
@@ -144,6 +144,7 @@
                   </td>
                   <td class="font-mono">
                     <span class="console-orders__paid">{{ payAmountText(order) }}</span>
+                    <span v-if="walletAmountLine(order)" class="console-orders-sub">{{ walletAmountLine(order) }}</span>
                     <span v-if="order.fee_rate > 0" class="console-orders-sub">{{ t('payment.orders.fee') }} {{ order.fee_rate }}%</span>
                   </td>
                   <td>{{ methodLabel(order) }}</td>
@@ -233,6 +234,7 @@
 </template>
 
 <script setup lang="ts">
+import { usePaymentWalletLabels } from '@/components/payment/usePaymentWalletLabels'
 import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
@@ -248,7 +250,7 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ConsoleRecordList from '@/components/user/ConsoleRecordList.vue'
-import { currencySymbol } from '@/components/payment/currency'
+import { currencySymbol, formatOrderPaymentAmount } from '@/components/payment/currency'
 import { consoleOrderBadgeClass } from '@/components/payment/consoleOrderStatus'
 import '@/styles/console-data-pages.css'
 import '@/styles/console-purchase-pages.css'
@@ -285,12 +287,12 @@ const typeFilters = computed(() => [
 
 // 支付金额按订单币种（生产为人民币）；到账 / 赠送是余额，固定美元。换算以后端为准。
 const usd = currencySymbol('USD')
-const payAmountText = (order: PaymentOrder) => `${currencySymbol(order.currency)}${order.pay_amount.toFixed(2)}`
+const payAmountText = (order: PaymentOrder) => formatOrderPaymentAmount(order.pay_amount, order.currency)
 const creditedText = (order: PaymentOrder) => `${usd}${order.amount.toFixed(2)}`
 const hasBonus = (order: PaymentOrder) => (order.bonus_amount ?? 0) > 0
 const bonusText = (order: PaymentOrder) => t('payment.orders.bonusIncluded', { amount: `${usd}${(order.bonus_amount ?? 0).toFixed(2)}` })
 const orderTypeLabel = (order: PaymentOrder) => order.order_type === 'subscription' ? t('payment.console.typeSubscription') : t('payment.console.typeBalance')
-const methodLabel = (order: PaymentOrder) => t('payment.methods.' + order.payment_type, order.payment_type)
+const { walletMethodLabel: methodLabel, walletAmountLine } = usePaymentWalletLabels()
 const statusLabel = (status: string) => t('payment.status.' + status.toLowerCase(), status)
 
 const { copyToClipboard } = useClipboard()
@@ -367,7 +369,7 @@ async function confirmRefund() {
 }
 
 function canRequestRefund(order: PaymentOrder): boolean {
-  if (order.status !== 'COMPLETED') return false
+  if (order.status !== 'COMPLETED' || order.order_type !== 'balance') return false
   if (!order.provider_instance_id) return false
   return refundEligibleProviders.value.has(order.provider_instance_id)
 }

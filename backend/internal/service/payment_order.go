@@ -11,8 +11,10 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	"github.com/Wei-Shaw/sub2api/internal/payment/provider"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -22,25 +24,68 @@ import (
 
 // --- Order Creation ---
 
+var errWalletQuoteChanged = errors.New("payment wallet changed while quoting")
+
 func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
+	for range 3 {
+		result, err := s.createOrder(ctx, req)
+		if !errors.Is(err, errWalletQuoteChanged) {
+			return result, err
+		}
+	}
+	return nil, infraerrors.Conflict("WALLET_QUOTE_CHANGED", "balance changed during checkout; refresh the quote")
+}
+
+func (s *PaymentService) createOrder(ctx context.Context, req CreateOrderRequest) (*CreateOrderResponse, error) {
 	if req.OrderType == "" {
 		req.OrderType = payment.OrderTypeBalance
 	}
 	if normalized := NormalizeVisibleMethod(req.PaymentType); normalized != "" {
 		req.PaymentType = normalized
 	}
+	idempotencyKey, err := normalizePaymentIdempotencyKey(req.IdempotencyKey)
+	if err != nil {
+		return nil, err
+	}
+	req.IdempotencyKey = idempotencyKey
+	if req.IdempotencyKey != "" {
+		existing, err := s.findIdempotentWalletOrder(ctx, s.entClient, req)
+		if err != nil {
+			return nil, err
+		}
+		if existing != nil {
+			return buildPureWalletOrderResponse(existing), nil
+		}
+	}
+	if req.WechatResumeKey != "" {
+		if req.WechatOpenIDAppID == "" {
+			return nil, wechatCheckoutContextChanged()
+		}
+		if err := s.rejectDuplicateWechatCheckout(ctx, req.WechatResumeKey); err != nil {
+			return nil, err
+		}
+	}
+	if req.WechatOpenIDAppID != "" {
+		if err := s.validateWechatResumeChannel(ctx, req); err != nil {
+			return nil, err
+		}
+	}
 	cfg, err := s.configService.GetPaymentConfig(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get payment config: %w", err)
 	}
-	if !cfg.Enabled {
+	if !cfg.Enabled && (req.OrderType != payment.OrderTypeSubscription || !req.UseBalance) {
 		return nil, infraerrors.Forbidden("PAYMENT_DISABLED", "payment system is disabled")
+	}
+	if req.OrderType == payment.OrderTypeSubscription && cfg.SubscriptionDisabled {
+		return nil, infraerrors.Forbidden("SUBSCRIPTION_DISABLED", "subscription is disabled")
+	}
+	if (req.UseBalance && req.OrderType != payment.OrderTypeSubscription) ||
+		(req.PaymentType == subscriptionWalletMethod && !req.UseBalance) {
+		return nil, infraerrors.BadRequest("INVALID_PAYMENT_TYPE", "wallet payments are available for subscription orders")
 	}
 	plan, err := s.validateOrderInput(ctx, req, cfg)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.checkCancelRateLimit(ctx, req.UserID, cfg); err != nil {
 		return nil, err
 	}
 	user, err := s.userRepo.GetByID(ctx, req.UserID)
@@ -53,6 +98,30 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	if s.notificationEmailService != nil {
 		s.notificationEmailService.RememberRecipientLocale(ctx, req.UserID, user.Email, req.Locale)
 	}
+	if req.UseBalance {
+		if plan.Price <= 0 {
+			return nil, infraerrors.BadRequest("INVALID_AMOUNT", "wallet payments require a positive USD subscription price")
+		}
+		req.walletAvailable = DeductibleRechargedBalance(user.Balance, user.RechargedBalance)
+		if req.walletAvailable >= plan.Price {
+			req.PaymentType = subscriptionWalletMethod
+			req.walletDeduction = plan.Price
+			if err := validateSubscriptionCheckoutQuote(req, "USD", 0); err != nil {
+				return nil, err
+			}
+			o, err := s.createOrderInTx(ctx, req, user, plan, cfg, plan.Price, 0, 0, 0, 0, nil)
+			if err != nil {
+				return nil, err
+			}
+			return buildPureWalletOrderResponse(o), nil
+		}
+		if req.walletAvailable <= 0 || req.PaymentType == subscriptionWalletMethod || !cfg.Enabled {
+			return nil, ErrRechargedBalanceNotEnough
+		}
+	}
+	if err := s.checkCancelRateLimit(ctx, req.UserID, cfg); err != nil {
+		return nil, err
+	}
 	feeRate := cfg.RechargeFeeRate
 	methodCurrency := payment.DefaultPaymentCurrency
 	if s.configService != nil {
@@ -61,39 +130,50 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 			return nil, err
 		}
 	}
-	orderAmount := req.Amount
-	limitAmount := req.Amount
-	bonusAmount := 0.0
+	var orderAmount, limitAmount, bonusAmount float64
+	var payAmountStr string
+	var payAmount float64
+	var sel *payment.InstanceSelection
 	if plan != nil {
 		orderAmount = plan.Price
-		limitAmount = plan.Price
-	} else if req.OrderType == payment.OrderTypeBalance {
-		// 阈值按支付金额命中。赠金模式：到账 = 基数 + 赠送；折扣模式：到账 = 基数，实付基数按折扣减少。
-		quote := quoteRechargeBonus(cfg, req.Amount, methodCurrency)
-		limitAmount = quote.PayBase
-		bonusAmount = quote.Bonus
-		orderAmount = quote.Credited
-	}
-	payAmountStr, payAmount, err := calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, methodCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
-	if err != nil {
-		return nil, err
-	}
-	sel, err := s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
-	if err != nil {
-		return nil, err
-	}
-	if err := s.validateSelectedCreateOrderInstance(ctx, req, sel); err != nil {
-		return nil, err
-	}
-	selectedCurrency := payment.DefaultPaymentCurrency
-	if sel != nil {
-		selectedCurrency = paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
-	}
-	if selectedCurrency != methodCurrency {
-		payAmountStr, payAmount, err = calculateCreateOrderPayAmountForOrderType(limitAmount, feeRate, selectedCurrency, req.OrderType, cfg.SubscriptionUSDToCNYRate)
+		quote := func(instance *payment.InstanceSelection, minimum float64) (payment.SubscriptionChannelQuote, error) {
+			currency := paymentProviderConfigCurrency(instance.ProviderKey, instance.Config)
+			return quoteSubscriptionChannel(plan.Price, req.walletAvailable, minimum, feeRate, cfg.SubscriptionUSDToCNYRate, currency)
+		}
+		sel, err = s.selectCreateOrderInstance(payment.WithSubscriptionQuote(ctx, quote), req, cfg, 0)
 		if err != nil {
 			return nil, err
 		}
+		if sel.SubscriptionQuote == nil {
+			return nil, infraerrors.TooManyRequests("NO_AVAILABLE_INSTANCE", "no_available_instance")
+		}
+		req.walletDeduction = sel.SubscriptionQuote.WalletAmount
+		limitAmount = subscriptionExternalAmount(plan.Price, req.walletDeduction)
+		payAmountStr, payAmount = sel.SubscriptionQuote.GatewayText, sel.SubscriptionQuote.GatewayAmount
+		if err := validateSubscriptionCheckoutQuote(req, paymentProviderConfigCurrency(sel.ProviderKey, sel.Config), payAmount); err != nil {
+			return nil, err
+		}
+	} else {
+		quote := quoteRechargeBonus(cfg, req.Amount, methodCurrency)
+		orderAmount, limitAmount, bonusAmount = quote.Credited, quote.PayBase, quote.Bonus
+		payAmountStr, payAmount, err = calculateCreateOrderPayAmount(limitAmount, feeRate, methodCurrency)
+		if err != nil {
+			return nil, err
+		}
+		sel, err = s.selectCreateOrderInstance(ctx, req, cfg, payAmount)
+		if err != nil {
+			return nil, err
+		}
+		selectedCurrency := paymentProviderConfigCurrency(sel.ProviderKey, sel.Config)
+		if selectedCurrency != methodCurrency {
+			payAmountStr, payAmount, err = calculateCreateOrderPayAmount(limitAmount, feeRate, selectedCurrency)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err := s.validateSelectedCreateOrderInstance(ctx, req, sel); err != nil {
+		return nil, err
 	}
 	if err := validateSelectedCreateOrderAmountCurrency(payAmountStr, sel); err != nil {
 		return nil, err
@@ -103,6 +183,8 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 		return nil, err
 	}
 	if oauthResp != nil {
+		oauthResp.Amount = orderAmount
+		oauthResp.BalanceAmount = req.walletDeduction
 		return oauthResp, nil
 	}
 	order, err := s.createOrderInTx(ctx, req, user, plan, cfg, orderAmount, limitAmount, feeRate, payAmount, bonusAmount, sel)
@@ -111,12 +193,22 @@ func (s *PaymentService) CreateOrder(ctx context.Context, req CreateOrderRequest
 	}
 	resp, err := s.invokeProvider(ctx, order, req, cfg, limitAmount, payAmountStr, payAmount, plan, sel)
 	if err != nil {
-		_, _ = s.entClient.PaymentOrder.UpdateOneID(order.ID).
-			SetStatus(OrderStatusFailed).
-			Save(ctx)
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, closeErr := s.closePaymentOrder(closeCtx, order, OrderStatusFailed); closeErr != nil {
+			slog.Error("close failed checkout", "orderID", order.ID, "error", closeErr)
+		}
 		return nil, err
 	}
 	return resp, nil
+}
+
+func validateSubscriptionCheckoutQuote(req CreateOrderRequest, currency string, amount float64) error {
+	if q := req.ExpectedQuote; q != nil &&
+		(q.Currency != currency || q.BalanceAmount != req.walletDeduction || q.PayAmount != amount) {
+		return infraerrors.Conflict("WALLET_QUOTE_CHANGED", "subscription quote changed; refresh before confirming")
+	}
+	return nil
 }
 
 func (s *PaymentService) validateOrderInput(ctx context.Context, req CreateOrderRequest, cfg *PaymentConfig) (*dbent.SubscriptionPlan, error) {
@@ -159,26 +251,98 @@ func (s *PaymentService) validateSubOrder(ctx context.Context, req CreateOrderRe
 	return plan, nil
 }
 
+// Lock the shared provider row until this online order's reservation commits.
+func paymentChannelStillAvailable(ctx context.Context, client *dbent.Client, selected *payment.InstanceSelection, method string, payAmount float64) (bool, error) {
+	id, err := strconv.ParseInt(selected.InstanceID, 10, 64)
+	if err != nil {
+		return false, err
+	}
+	query := client.PaymentProviderInstance.Query().Where(paymentproviderinstance.IDEQ(id), paymentproviderinstance.EnabledEQ(true))
+	if client.Driver().Dialect() != dialect.SQLite {
+		query.ForUpdate()
+	}
+	instance, err := query.Only(ctx)
+	if dbent.IsNotFound(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !instance.UpdatedAt.Equal(selected.ConfigUpdatedAt) || instance.ProviderKey != selected.ProviderKey || instance.SupportedTypes != selected.SupportedTypes {
+		return false, nil
+	}
+	usage, err := payment.GetProviderInstanceDailyUsage(ctx, client, []*dbent.PaymentProviderInstance{instance})
+	if err != nil {
+		return false, err
+	}
+	return payment.ProviderChannelAvailability(instance, method, usage[selected.InstanceID]).Allows(payAmount), nil
+}
+
 func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderRequest, user *User, plan *dbent.SubscriptionPlan, cfg *PaymentConfig, orderAmount, limitAmount, feeRate, payAmount, bonusAmount float64, sel *payment.InstanceSelection) (*dbent.PaymentOrder, error) {
 	tx, err := s.entClient.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
-		return nil, err
+	pure := req.PaymentType == subscriptionWalletMethod
+	balanceStatus := walletStatusNone
+	if sel != nil && !pure {
+		ok, err := paymentChannelStillAvailable(ctx, tx.Client(), sel, req.PaymentType, payAmount)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errWalletQuoteChanged
+		}
 	}
-	if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
-		return nil, err
+	if req.UseBalance {
+		current, err := lockWalletUser(ctx, tx.Client(), req.UserID)
+		if err != nil {
+			return nil, err
+		}
+		if pure && req.IdempotencyKey != "" {
+			existing, err := s.findIdempotentWalletOrder(ctx, tx.Client(), req)
+			if err != nil {
+				return nil, err
+			}
+			if existing != nil {
+				return existing, nil
+			}
+		}
+		if DeductibleRechargedBalance(current.Balance, current.RechargedBalance) != req.walletAvailable {
+			return nil, errWalletQuoteChanged
+		}
+		if req.walletDeduction > 0 {
+			if err := debitSubscriptionWallet(ctx, tx.Client(), req.UserID, req.walletDeduction, !pure); err != nil {
+				return nil, err
+			}
+			balanceStatus = walletStatusFrozen
+			if pure {
+				balanceStatus = walletStatusCaptured
+			}
+		}
+	}
+	if !pure {
+		if err := s.checkPendingLimit(ctx, tx, req.UserID, cfg.MaxPendingOrders); err != nil {
+			return nil, err
+		}
+		if err := s.checkDailyLimit(ctx, tx, req.UserID, limitAmount, cfg.DailyLimit); err != nil {
+			return nil, err
+		}
 	}
 	tm := cfg.OrderTimeoutMin
 	if tm <= 0 {
 		tm = defaultOrderTimeoutMin
 	}
 	exp := time.Now().Add(time.Duration(tm) * time.Minute)
-	outTradeNo, err := s.allocateOutTradeNo(ctx, tx)
-	if err != nil {
-		return nil, err
+	var outTradeNo string
+	if req.WechatResumeKey != "" {
+		outTradeNo = wechatCheckoutOutTradeNo(req.WechatResumeKey)
+	} else {
+		outTradeNo, err = s.allocateOutTradeNo(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
 	}
 	providerSnapshot := buildPaymentOrderProviderSnapshot(sel, req)
 	selectedInstanceID := ""
@@ -196,6 +360,8 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		SetPayAmount(payAmount).
 		SetFeeRate(feeRate).
 		SetBonusAmount(bonusAmount).
+		SetBalanceAmount(req.walletDeduction).
+		SetBalanceStatus(balanceStatus).
 		SetRechargeCode("").
 		SetOutTradeNo(outTradeNo).
 		SetPaymentType(req.PaymentType).
@@ -205,6 +371,13 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 		SetExpiresAt(exp).
 		SetClientIP(req.ClientIP).
 		SetSrcHost(req.SrcHost)
+	if pure {
+		now := time.Now()
+		b.SetStatus(OrderStatusCompleted).SetPaidAt(now).SetCompletedAt(now)
+		if req.IdempotencyKey != "" {
+			b.SetClientIdempotencyKey(req.IdempotencyKey)
+		}
+	}
 	if req.SrcURL != "" {
 		b.SetSrcURL(req.SrcURL)
 	}
@@ -222,6 +395,19 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	}
 	order, err := b.Save(ctx)
 	if err != nil {
+		if req.WechatResumeKey != "" && dbent.IsConstraintError(err) {
+			return nil, duplicateWechatCheckoutError()
+		}
+		if pure && req.IdempotencyKey != "" && dbent.IsConstraintError(err) {
+			_ = tx.Rollback()
+			existing, lookupErr := s.findIdempotentWalletOrder(ctx, s.entClient, req)
+			if lookupErr != nil {
+				return nil, lookupErr
+			}
+			if existing != nil {
+				return existing, nil
+			}
+		}
 		return nil, fmt.Errorf("create order: %w", err)
 	}
 	code := fmt.Sprintf("PAY-%d-%d", order.ID, time.Now().UnixNano()%100000)
@@ -229,10 +415,106 @@ func (s *PaymentService) createOrderInTx(ctx context.Context, req CreateOrderReq
 	if err != nil {
 		return nil, fmt.Errorf("set recharge code: %w", err)
 	}
+	if pure {
+		txCtx := dbent.NewTxContext(ctx, tx)
+		if err := s.assignWalletSubscription(txCtx, tx.Client(), order); err != nil {
+			return nil, err
+		}
+		if err := createPaymentAuditLogTx(ctx, tx.Client(), order.ID, "AFFILIATE_REBATE_SKIPPED", map[string]any{"reason": "wallet-only"}); err != nil {
+			return nil, err
+		}
+		if err := createPaymentAuditLogTx(ctx, tx.Client(), order.ID, "SUBSCRIPTION_SUCCESS", map[string]any{"balanceAmount": order.BalanceAmount}); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit order transaction: %w", err)
 	}
+	if req.walletDeduction > 0 {
+		s.invalidatePaymentWallet(ctx, req.UserID)
+	}
+	if pure {
+		if err := s.subscriptionSvc.invalidateSubscriptionCaches(order.UserID, *order.SubscriptionGroupID); err != nil {
+			slog.Error("invalidate wallet subscription after commit", "orderID", order.ID, "error", err)
+		}
+		s.dispatchPaymentFulfillmentNotification(order, "SUBSCRIPTION_SUCCESS")
+	}
 	return order, nil
+}
+
+func buildPureWalletOrderResponse(o *dbent.PaymentOrder) *CreateOrderResponse {
+	return &CreateOrderResponse{
+		OrderID: o.ID, Amount: o.Amount, OutTradeNo: o.OutTradeNo, Currency: "USD",
+		Status: o.Status, ResultType: payment.CreatePaymentResultCompleted, PaymentType: o.PaymentType,
+		BalanceAmount: o.BalanceAmount, BalanceStatus: o.BalanceStatus, ExpiresAt: o.ExpiresAt,
+	}
+}
+
+func normalizePaymentIdempotencyKey(raw string) (string, error) {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return "", nil
+	}
+	if len(key) > 128 {
+		return "", infraerrors.BadRequest("INVALID_IDEMPOTENCY_KEY", "idempotency_key must be at most 128 characters")
+	}
+	for _, ch := range key {
+		switch {
+		case ch >= 'a' && ch <= 'z':
+		case ch >= 'A' && ch <= 'Z':
+		case ch >= '0' && ch <= '9':
+		case ch == '-' || ch == '_' || ch == '.' || ch == ':':
+		default:
+			return "", infraerrors.BadRequest("INVALID_IDEMPOTENCY_KEY", "idempotency_key contains invalid characters")
+		}
+	}
+	return key, nil
+}
+
+func (s *PaymentService) findIdempotentWalletOrder(ctx context.Context, client *dbent.Client, req CreateOrderRequest) (*dbent.PaymentOrder, error) {
+	if req.IdempotencyKey == "" || req.UserID <= 0 {
+		return nil, nil
+	}
+	existing, err := client.PaymentOrder.Query().
+		Where(
+			paymentorder.UserIDEQ(req.UserID),
+			paymentorder.ClientIdempotencyKeyEQ(req.IdempotencyKey),
+		).
+		Only(ctx)
+	if dbent.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lookup idempotent order: %w", err)
+	}
+	planMatches := req.PlanID == 0 || (existing.PlanID != nil && *existing.PlanID == req.PlanID)
+	if existing.OrderType != req.OrderType ||
+		existing.PaymentType != subscriptionWalletMethod ||
+		existing.Status != OrderStatusCompleted ||
+		!req.UseBalance ||
+		!planMatches {
+		return nil, infraerrors.Conflict("IDEMPOTENCY_KEY_CONFLICT", "idempotency key was already used for a different order")
+	}
+	return existing, nil
+}
+
+func wechatCheckoutOutTradeNo(key string) string {
+	return "sub2_w" + key // 32 characters, the WeChat merchant order number limit.
+}
+
+func duplicateWechatCheckoutError() error {
+	return infraerrors.Conflict("WECHAT_CHECKOUT_ALREADY_CREATED", "this WeChat checkout already created an order")
+}
+
+func (s *PaymentService) rejectDuplicateWechatCheckout(ctx context.Context, key string) error {
+	exists, err := s.entClient.PaymentOrder.Query().Where(paymentorder.OutTradeNoEQ(wechatCheckoutOutTradeNo(key))).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return duplicateWechatCheckoutError()
+	}
+	return nil
 }
 
 func (s *PaymentService) allocateOutTradeNo(ctx context.Context, tx *dbent.Tx) (string, error) {
@@ -348,7 +630,7 @@ func (s *PaymentService) checkDailyLimit(ctx context.Context, tx *dbent.Tx, user
 			used += o.PayAmount
 			continue
 		}
-		used += o.Amount
+		used += subscriptionExternalAmount(o.Amount, o.BalanceAmount)
 	}
 	if used+amount > limit {
 		return infraerrors.TooManyRequests("DAILY_LIMIT_EXCEEDED", "daily_limit_exceeded").
@@ -364,6 +646,9 @@ func (s *PaymentService) selectCreateOrderInstance(ctx context.Context, req Crea
 	}
 	sel, err := s.loadBalancer.SelectInstance(selectCtx, "", req.PaymentType, payment.Strategy(cfg.LoadBalanceStrategy), payAmount)
 	if err != nil {
+		if infraerrors.Reason(err) == "INVALID_AMOUNT" {
+			return nil, err
+		}
 		return nil, infraerrors.ServiceUnavailable("PAYMENT_GATEWAY_ERROR", "method_not_configured").
 			WithMetadata(map[string]string{"payment_type": req.PaymentType})
 	}
@@ -378,13 +663,43 @@ func (s *PaymentService) prepareCreateOrderSelectionContext(ctx context.Context,
 		return ctx, nil
 	}
 	if !s.usesOfficialWxpayVisibleMethod(ctx) {
+		if req.WechatOpenIDAppID != "" {
+			return nil, wechatCheckoutContextChanged()
+		}
 		return ctx, nil
 	}
 	expectedAppID, _, err := s.getWeChatPaymentOAuthCredential(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if req.WechatOpenIDAppID != "" && req.WechatOpenIDAppID != expectedAppID {
+		return nil, wechatCheckoutContextChanged()
+	}
 	return payment.WithWxpayJSAPIAppID(ctx, expectedAppID), nil
+}
+
+func wechatCheckoutContextChanged() error {
+	return infraerrors.Conflict("WECHAT_CHECKOUT_CONTEXT_CHANGED", "the WeChat account or payment channel changed; confirm checkout again")
+}
+
+func (s *PaymentService) validateWechatResumeChannel(ctx context.Context, req CreateOrderRequest) error {
+	selection, err := s.prepareCreateOrderSelectionContext(ctx, req)
+	if err != nil {
+		return err
+	}
+	methods, err := s.configService.getAvailableMethodLimits(selection, false)
+	if err != nil {
+		return err
+	}
+	method := methods.Methods[req.PaymentType]
+	digits := int32(method.CurrencyFractionDigits)
+	for _, limits := range method.SubscriptionLimits {
+		minimum := decimal.Max(decimal.NewFromInt(1), decimal.NewFromFloat(limits.SingleMin).Shift(digits).Ceil()).Shift(-digits)
+		if limits.Allows(minimum.InexactFloat64()) {
+			return nil
+		}
+	}
+	return wechatCheckoutContextChanged()
 }
 
 func requestNeedsWeChatJSAPICompatibility(req CreateOrderRequest) bool {
@@ -469,7 +784,8 @@ func (s *PaymentService) invokeProvider(ctx context.Context, order *dbent.Paymen
 		return nil, classifyCreatePaymentError(req, sel.ProviderKey, err)
 	}
 	sanitizeCreatePaymentResponseDetails(pr)
-	_, err = s.entClient.PaymentOrder.UpdateOneID(order.ID).
+	_, err = s.entClient.PaymentOrder.Update().
+		Where(paymentorder.IDEQ(order.ID), paymentorder.StatusEQ(OrderStatusPending)).
 		SetNillablePaymentTradeNo(psNilIfEmpty(pr.TradeNo)).
 		SetNillablePayURL(psNilIfEmpty(pr.PayURL)).
 		SetNillableQrCode(psNilIfEmpty(pr.QRCode)).
@@ -743,27 +1059,29 @@ func classifyCreatePaymentError(req CreateOrderRequest, providerKey string, err 
 
 func buildCreateOrderResponse(order *dbent.PaymentOrder, req CreateOrderRequest, payAmount float64, sel *payment.InstanceSelection, pr *payment.CreatePaymentResponse, resultType payment.CreatePaymentResultType) *CreateOrderResponse {
 	return &CreateOrderResponse{
-		OrderID:      order.ID,
-		Amount:       order.Amount,
-		PayAmount:    payAmount,
-		FeeRate:      order.FeeRate,
-		BonusAmount:  order.BonusAmount,
-		Status:       OrderStatusPending,
-		ResultType:   resultType,
-		PaymentType:  req.PaymentType,
-		OutTradeNo:   order.OutTradeNo,
-		PayURL:       pr.PayURL,
-		QRCode:       pr.QRCode,
-		ClientSecret: pr.ClientSecret,
-		IntentID:     pr.IntentID,
-		Currency:     pr.Currency,
-		CountryCode:  pr.CountryCode,
-		PaymentEnv:   pr.PaymentEnv,
-		OAuth:        pr.OAuth,
-		JSAPI:        pr.JSAPI,
-		JSAPIPayload: pr.JSAPI,
-		ExpiresAt:    order.ExpiresAt,
-		PaymentMode:  sel.PaymentMode,
+		OrderID:       order.ID,
+		Amount:        order.Amount,
+		PayAmount:     payAmount,
+		FeeRate:       order.FeeRate,
+		BonusAmount:   order.BonusAmount,
+		BalanceAmount: order.BalanceAmount,
+		BalanceStatus: order.BalanceStatus,
+		Status:        OrderStatusPending,
+		ResultType:    resultType,
+		PaymentType:   req.PaymentType,
+		OutTradeNo:    order.OutTradeNo,
+		PayURL:        pr.PayURL,
+		QRCode:        pr.QRCode,
+		ClientSecret:  pr.ClientSecret,
+		IntentID:      pr.IntentID,
+		Currency:      pr.Currency,
+		CountryCode:   pr.CountryCode,
+		PaymentEnv:    pr.PaymentEnv,
+		OAuth:         pr.OAuth,
+		JSAPI:         pr.JSAPI,
+		JSAPIPayload:  pr.JSAPI,
+		ExpiresAt:     order.ExpiresAt,
+		PaymentMode:   sel.PaymentMode,
 	}
 }
 
@@ -782,6 +1100,9 @@ func buildWeChatPaymentOAuthStartURL(req CreateOrderRequest, scope string) (stri
 	}
 	if req.PlanID > 0 {
 		q.Set("plan_id", strconv.FormatInt(req.PlanID, 10))
+	}
+	if req.UseBalance {
+		q.Set("use_balance", "true")
 	}
 	if scope = strings.TrimSpace(scope); scope != "" {
 		q.Set("scope", scope)

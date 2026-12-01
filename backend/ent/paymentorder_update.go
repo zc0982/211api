@@ -175,6 +175,82 @@ func (_u *PaymentOrderUpdate) AddBonusAmount(v float64) *PaymentOrderUpdate {
 	return _u
 }
 
+// SetBalanceAmount sets the "balance_amount" field.
+func (_u *PaymentOrderUpdate) SetBalanceAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.ResetBalanceAmount()
+	_u.mutation.SetBalanceAmount(v)
+	return _u
+}
+
+// SetNillableBalanceAmount sets the "balance_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableBalanceAmount(v *float64) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetBalanceAmount(*v)
+	}
+	return _u
+}
+
+// AddBalanceAmount adds value to the "balance_amount" field.
+func (_u *PaymentOrderUpdate) AddBalanceAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.AddBalanceAmount(v)
+	return _u
+}
+
+// SetBalanceStatus sets the "balance_status" field.
+func (_u *PaymentOrderUpdate) SetBalanceStatus(v string) *PaymentOrderUpdate {
+	_u.mutation.SetBalanceStatus(v)
+	return _u
+}
+
+// SetNillableBalanceStatus sets the "balance_status" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableBalanceStatus(v *string) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetBalanceStatus(*v)
+	}
+	return _u
+}
+
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (_u *PaymentOrderUpdate) SetWalletRecoveryDeadline(v time.Time) *PaymentOrderUpdate {
+	_u.mutation.SetWalletRecoveryDeadline(v)
+	return _u
+}
+
+// SetNillableWalletRecoveryDeadline sets the "wallet_recovery_deadline" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableWalletRecoveryDeadline(v *time.Time) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetWalletRecoveryDeadline(*v)
+	}
+	return _u
+}
+
+// ClearWalletRecoveryDeadline clears the value of the "wallet_recovery_deadline" field.
+func (_u *PaymentOrderUpdate) ClearWalletRecoveryDeadline() *PaymentOrderUpdate {
+	_u.mutation.ClearWalletRecoveryDeadline()
+	return _u
+}
+
+// SetSettledRefundAmount sets the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdate) SetSettledRefundAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.ResetSettledRefundAmount()
+	_u.mutation.SetSettledRefundAmount(v)
+	return _u
+}
+
+// SetNillableSettledRefundAmount sets the "settled_refund_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableSettledRefundAmount(v *float64) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetSettledRefundAmount(*v)
+	}
+	return _u
+}
+
+// AddSettledRefundAmount adds value to the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdate) AddSettledRefundAmount(v float64) *PaymentOrderUpdate {
+	_u.mutation.AddSettledRefundAmount(v)
+	return _u
+}
+
 // SetRechargeCode sets the "recharge_code" field.
 func (_u *PaymentOrderUpdate) SetRechargeCode(v string) *PaymentOrderUpdate {
 	_u.mutation.SetRechargeCode(v)
@@ -199,6 +275,20 @@ func (_u *PaymentOrderUpdate) SetOutTradeNo(v string) *PaymentOrderUpdate {
 func (_u *PaymentOrderUpdate) SetNillableOutTradeNo(v *string) *PaymentOrderUpdate {
 	if v != nil {
 		_u.SetOutTradeNo(*v)
+	}
+	return _u
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (_u *PaymentOrderUpdate) SetClientIdempotencyKey(v string) *PaymentOrderUpdate {
+	_u.mutation.SetClientIdempotencyKey(v)
+	return _u
+}
+
+// SetNillableClientIdempotencyKey sets the "client_idempotency_key" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableClientIdempotencyKey(v *string) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetClientIdempotencyKey(*v)
 	}
 	return _u
 }
@@ -448,6 +538,20 @@ func (_u *PaymentOrderUpdate) SetStatus(v string) *PaymentOrderUpdate {
 func (_u *PaymentOrderUpdate) SetNillableStatus(v *string) *PaymentOrderUpdate {
 	if v != nil {
 		_u.SetStatus(*v)
+	}
+	return _u
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (_u *PaymentOrderUpdate) SetRefundAttemptID(v string) *PaymentOrderUpdate {
+	_u.mutation.SetRefundAttemptID(v)
+	return _u
+}
+
+// SetNillableRefundAttemptID sets the "refund_attempt_id" field if the given value is not nil.
+func (_u *PaymentOrderUpdate) SetNillableRefundAttemptID(v *string) *PaymentOrderUpdate {
+	if v != nil {
+		_u.SetRefundAttemptID(*v)
 	}
 	return _u
 }
@@ -799,6 +903,11 @@ func (_u *PaymentOrderUpdate) check() error {
 			return &ValidationError{Name: "user_name", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.user_name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BalanceStatus(); ok {
+		if err := paymentorder.BalanceStatusValidator(v); err != nil {
+			return &ValidationError{Name: "balance_status", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.balance_status": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RechargeCode(); ok {
 		if err := paymentorder.RechargeCodeValidator(v); err != nil {
 			return &ValidationError{Name: "recharge_code", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.recharge_code": %w`, err)}
@@ -807,6 +916,11 @@ func (_u *PaymentOrderUpdate) check() error {
 	if v, ok := _u.mutation.OutTradeNo(); ok {
 		if err := paymentorder.OutTradeNoValidator(v); err != nil {
 			return &ValidationError{Name: "out_trade_no", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.out_trade_no": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		if err := paymentorder.ClientIdempotencyKeyValidator(v); err != nil {
+			return &ValidationError{Name: "client_idempotency_key", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.client_idempotency_key": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.PaymentType(); ok {
@@ -837,6 +951,11 @@ func (_u *PaymentOrderUpdate) check() error {
 	if v, ok := _u.mutation.Status(); ok {
 		if err := paymentorder.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.status": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.RefundAttemptID(); ok {
+		if err := paymentorder.RefundAttemptIDValidator(v); err != nil {
+			return &ValidationError{Name: "refund_attempt_id", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.refund_attempt_id": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.RefundRequestedBy(); ok {
@@ -908,11 +1027,35 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.AddedBonusAmount(); ok {
 		_spec.AddField(paymentorder.FieldBonusAmount, field.TypeFloat64, value)
 	}
+	if value, ok := _u.mutation.BalanceAmount(); ok {
+		_spec.SetField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBalanceAmount(); ok {
+		_spec.AddField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BalanceStatus(); ok {
+		_spec.SetField(paymentorder.FieldBalanceStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.WalletRecoveryDeadline(); ok {
+		_spec.SetField(paymentorder.FieldWalletRecoveryDeadline, field.TypeTime, value)
+	}
+	if _u.mutation.WalletRecoveryDeadlineCleared() {
+		_spec.ClearField(paymentorder.FieldWalletRecoveryDeadline, field.TypeTime)
+	}
+	if value, ok := _u.mutation.SettledRefundAmount(); ok {
+		_spec.SetField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSettledRefundAmount(); ok {
+		_spec.AddField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
+	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.OutTradeNo(); ok {
 		_spec.SetField(paymentorder.FieldOutTradeNo, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		_spec.SetField(paymentorder.FieldClientIdempotencyKey, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.PaymentType(); ok {
 		_spec.SetField(paymentorder.FieldPaymentType, field.TypeString, value)
@@ -988,6 +1131,9 @@ func (_u *PaymentOrderUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(paymentorder.FieldStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.RefundAttemptID(); ok {
+		_spec.SetField(paymentorder.FieldRefundAttemptID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.RefundAmount(); ok {
 		_spec.SetField(paymentorder.FieldRefundAmount, field.TypeFloat64, value)
@@ -1265,6 +1411,82 @@ func (_u *PaymentOrderUpdateOne) AddBonusAmount(v float64) *PaymentOrderUpdateOn
 	return _u
 }
 
+// SetBalanceAmount sets the "balance_amount" field.
+func (_u *PaymentOrderUpdateOne) SetBalanceAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.ResetBalanceAmount()
+	_u.mutation.SetBalanceAmount(v)
+	return _u
+}
+
+// SetNillableBalanceAmount sets the "balance_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableBalanceAmount(v *float64) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetBalanceAmount(*v)
+	}
+	return _u
+}
+
+// AddBalanceAmount adds value to the "balance_amount" field.
+func (_u *PaymentOrderUpdateOne) AddBalanceAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.AddBalanceAmount(v)
+	return _u
+}
+
+// SetBalanceStatus sets the "balance_status" field.
+func (_u *PaymentOrderUpdateOne) SetBalanceStatus(v string) *PaymentOrderUpdateOne {
+	_u.mutation.SetBalanceStatus(v)
+	return _u
+}
+
+// SetNillableBalanceStatus sets the "balance_status" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableBalanceStatus(v *string) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetBalanceStatus(*v)
+	}
+	return _u
+}
+
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (_u *PaymentOrderUpdateOne) SetWalletRecoveryDeadline(v time.Time) *PaymentOrderUpdateOne {
+	_u.mutation.SetWalletRecoveryDeadline(v)
+	return _u
+}
+
+// SetNillableWalletRecoveryDeadline sets the "wallet_recovery_deadline" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableWalletRecoveryDeadline(v *time.Time) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetWalletRecoveryDeadline(*v)
+	}
+	return _u
+}
+
+// ClearWalletRecoveryDeadline clears the value of the "wallet_recovery_deadline" field.
+func (_u *PaymentOrderUpdateOne) ClearWalletRecoveryDeadline() *PaymentOrderUpdateOne {
+	_u.mutation.ClearWalletRecoveryDeadline()
+	return _u
+}
+
+// SetSettledRefundAmount sets the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdateOne) SetSettledRefundAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.ResetSettledRefundAmount()
+	_u.mutation.SetSettledRefundAmount(v)
+	return _u
+}
+
+// SetNillableSettledRefundAmount sets the "settled_refund_amount" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableSettledRefundAmount(v *float64) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetSettledRefundAmount(*v)
+	}
+	return _u
+}
+
+// AddSettledRefundAmount adds value to the "settled_refund_amount" field.
+func (_u *PaymentOrderUpdateOne) AddSettledRefundAmount(v float64) *PaymentOrderUpdateOne {
+	_u.mutation.AddSettledRefundAmount(v)
+	return _u
+}
+
 // SetRechargeCode sets the "recharge_code" field.
 func (_u *PaymentOrderUpdateOne) SetRechargeCode(v string) *PaymentOrderUpdateOne {
 	_u.mutation.SetRechargeCode(v)
@@ -1289,6 +1511,20 @@ func (_u *PaymentOrderUpdateOne) SetOutTradeNo(v string) *PaymentOrderUpdateOne 
 func (_u *PaymentOrderUpdateOne) SetNillableOutTradeNo(v *string) *PaymentOrderUpdateOne {
 	if v != nil {
 		_u.SetOutTradeNo(*v)
+	}
+	return _u
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (_u *PaymentOrderUpdateOne) SetClientIdempotencyKey(v string) *PaymentOrderUpdateOne {
+	_u.mutation.SetClientIdempotencyKey(v)
+	return _u
+}
+
+// SetNillableClientIdempotencyKey sets the "client_idempotency_key" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableClientIdempotencyKey(v *string) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetClientIdempotencyKey(*v)
 	}
 	return _u
 }
@@ -1538,6 +1774,20 @@ func (_u *PaymentOrderUpdateOne) SetStatus(v string) *PaymentOrderUpdateOne {
 func (_u *PaymentOrderUpdateOne) SetNillableStatus(v *string) *PaymentOrderUpdateOne {
 	if v != nil {
 		_u.SetStatus(*v)
+	}
+	return _u
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (_u *PaymentOrderUpdateOne) SetRefundAttemptID(v string) *PaymentOrderUpdateOne {
+	_u.mutation.SetRefundAttemptID(v)
+	return _u
+}
+
+// SetNillableRefundAttemptID sets the "refund_attempt_id" field if the given value is not nil.
+func (_u *PaymentOrderUpdateOne) SetNillableRefundAttemptID(v *string) *PaymentOrderUpdateOne {
+	if v != nil {
+		_u.SetRefundAttemptID(*v)
 	}
 	return _u
 }
@@ -1902,6 +2152,11 @@ func (_u *PaymentOrderUpdateOne) check() error {
 			return &ValidationError{Name: "user_name", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.user_name": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.BalanceStatus(); ok {
+		if err := paymentorder.BalanceStatusValidator(v); err != nil {
+			return &ValidationError{Name: "balance_status", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.balance_status": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.RechargeCode(); ok {
 		if err := paymentorder.RechargeCodeValidator(v); err != nil {
 			return &ValidationError{Name: "recharge_code", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.recharge_code": %w`, err)}
@@ -1910,6 +2165,11 @@ func (_u *PaymentOrderUpdateOne) check() error {
 	if v, ok := _u.mutation.OutTradeNo(); ok {
 		if err := paymentorder.OutTradeNoValidator(v); err != nil {
 			return &ValidationError{Name: "out_trade_no", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.out_trade_no": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		if err := paymentorder.ClientIdempotencyKeyValidator(v); err != nil {
+			return &ValidationError{Name: "client_idempotency_key", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.client_idempotency_key": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.PaymentType(); ok {
@@ -1940,6 +2200,11 @@ func (_u *PaymentOrderUpdateOne) check() error {
 	if v, ok := _u.mutation.Status(); ok {
 		if err := paymentorder.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.status": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.RefundAttemptID(); ok {
+		if err := paymentorder.RefundAttemptIDValidator(v); err != nil {
+			return &ValidationError{Name: "refund_attempt_id", err: fmt.Errorf(`ent: validator failed for field "PaymentOrder.refund_attempt_id": %w`, err)}
 		}
 	}
 	if v, ok := _u.mutation.RefundRequestedBy(); ok {
@@ -2028,11 +2293,35 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	if value, ok := _u.mutation.AddedBonusAmount(); ok {
 		_spec.AddField(paymentorder.FieldBonusAmount, field.TypeFloat64, value)
 	}
+	if value, ok := _u.mutation.BalanceAmount(); ok {
+		_spec.SetField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedBalanceAmount(); ok {
+		_spec.AddField(paymentorder.FieldBalanceAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.BalanceStatus(); ok {
+		_spec.SetField(paymentorder.FieldBalanceStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.WalletRecoveryDeadline(); ok {
+		_spec.SetField(paymentorder.FieldWalletRecoveryDeadline, field.TypeTime, value)
+	}
+	if _u.mutation.WalletRecoveryDeadlineCleared() {
+		_spec.ClearField(paymentorder.FieldWalletRecoveryDeadline, field.TypeTime)
+	}
+	if value, ok := _u.mutation.SettledRefundAmount(); ok {
+		_spec.SetField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
+	}
+	if value, ok := _u.mutation.AddedSettledRefundAmount(); ok {
+		_spec.AddField(paymentorder.FieldSettledRefundAmount, field.TypeFloat64, value)
+	}
 	if value, ok := _u.mutation.RechargeCode(); ok {
 		_spec.SetField(paymentorder.FieldRechargeCode, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.OutTradeNo(); ok {
 		_spec.SetField(paymentorder.FieldOutTradeNo, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.ClientIdempotencyKey(); ok {
+		_spec.SetField(paymentorder.FieldClientIdempotencyKey, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.PaymentType(); ok {
 		_spec.SetField(paymentorder.FieldPaymentType, field.TypeString, value)
@@ -2108,6 +2397,9 @@ func (_u *PaymentOrderUpdateOne) sqlSave(ctx context.Context) (_node *PaymentOrd
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(paymentorder.FieldStatus, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.RefundAttemptID(); ok {
+		_spec.SetField(paymentorder.FieldRefundAttemptID, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.RefundAmount(); ok {
 		_spec.SetField(paymentorder.FieldRefundAmount, field.TypeFloat64, value)

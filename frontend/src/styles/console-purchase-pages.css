@@ -217,6 +217,59 @@
 .console-summary__pay:focus-visible { outline: 2px solid #bfd6f6; outline-offset: 2px; }
 .console-summary__note { margin-top: 14px; font-size: 12px; line-height: 1.6; color: #7f8ca5; }
 
+/* Subscription checkout shares the recharge grid and summary. */
+.console-subscribe-back { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; }
+.console-subscribe-plan__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 8px 0; }
+.console-subscribe-plan__heading h2 { font-size: 22px; font-weight: 700; color: rgb(var(--c-gray-900)); }
+.console-subscribe-plan__price { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: rgb(var(--c-gray-600)); }
+.console-subscribe-plan__price strong { font-size: 30px; font-weight: 600; color: #8a6420; }
+.console-subscribe-plan__description { margin-top: 8px; color: rgb(var(--c-gray-600)); }
+.console-subscribe-plan__limits { display: flex; flex-wrap: wrap; gap: 12px 24px; margin: 16px 0 0; }
+.console-subscribe-plan__limits dt { font-size: 13px; color: rgb(var(--c-gray-600)); }
+.console-subscribe-plan__limits dd { margin: 4px 0 0; font-weight: 600; color: rgb(var(--c-gray-900)); }
+.console-subscribe-wallet { padding-block: 20px; border-block: 1px solid #e3dccd; }
+.dark .console-subscribe-wallet { border-color: #1f2d48; }
+.console-subscribe-wallet__toggle { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.console-subscribe-wallet__toggle .console-section-title,
+.console-subscribe-wallet__available { display: block; margin: 0 0 4px; }
+.console-subscribe-wallet__available,
+.console-subscribe-wallet__note,
+.console-subscribe-wallet__notice { font-size: 13px; color: rgb(var(--c-gray-600)); }
+.console-subscribe-wallet__note,
+.console-subscribe-wallet__notice { margin: 8px 0 0; line-height: 1.6; }
+.console-subscribe-wallet__notice { color: #8a6420; }
+.dark .console-subscribe-plan__price strong,
+.dark .console-subscribe-wallet__notice { color: #ecc978; }
+.console-subscribe-wallet__switch {
+  position: relative;
+  appearance: none;
+  flex: 0 0 44px;
+  height: 24px;
+  border: 1px solid #66738c;
+  border-radius: 999px;
+  background: #66738c;
+  cursor: pointer;
+}
+.console-subscribe-wallet__switch::before {
+  position: absolute;
+  inset: 2px auto auto 2px;
+  width: 18px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #fff;
+  content: '';
+}
+.console-subscribe-wallet__switch:checked { background: #14306b; border-color: #14306b; }
+.console-subscribe-wallet__switch:checked::before { inset-inline-start: 22px; }
+.console-subscribe-wallet__switch:focus-visible { outline: 2px solid #2f5fd0; outline-offset: 3px; }
+.dark .console-subscribe-wallet__switch:checked { background: #7aa2ff; border-color: #7aa2ff; }
+.dark .console-subscribe-wallet__switch:focus-visible { outline-color: #bfd6f6; }
+.console-subscribe-wallet__switch:disabled { opacity: .55; cursor: not-allowed; }
+@media (forced-colors: active) {
+  .console-subscribe-wallet__switch { appearance: auto; }
+  .console-subscribe-wallet__switch::before { content: none; }
+}
+
 /* ---------- 最近订单 ---------- */
 .console-orders {
   overflow: hidden;
@@ -680,4 +733,28 @@
   .console-redeem .fade-leave-active { transition: opacity 0.2s ease; }
   .console-redeem .fade-enter-from,
   .console-redeem .fade-leave-to { transform: none; }
+}
+
+
+@media (max-width: 767px) {
+  .console-subscribe-checkout {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+  }
+  .console-subscribe-paybar {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 30;
+    padding: 10px max(16px, env(safe-area-inset-right, 0px))
+      calc(10px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    background: #0e1830;
+    border-top: 1px solid #263450;
+  }
+  .console-subscribe-paybar .console-summary__pay {
+    min-height: 48px;
+    height: auto;
+    margin: 0;
+    padding: 8px 16px;
+    text-align: center;
+    overflow-wrap: anywhere;
+  }
 }

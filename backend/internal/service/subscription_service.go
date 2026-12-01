@@ -652,6 +652,10 @@ func (s *SubscriptionService) RestoreSubscription(ctx context.Context, subscript
 
 // ExtendSubscription 调整订阅时长（正数延长，负数缩短）
 func (s *SubscriptionService) ExtendSubscription(ctx context.Context, subscriptionID int64, days int) (*UserSubscription, error) {
+	return s.extendSubscription(ctx, subscriptionID, days, false)
+}
+
+func (s *SubscriptionService) extendSubscription(ctx context.Context, subscriptionID int64, days int, deferCacheInvalidation bool) (*UserSubscription, error) {
 	err := s.withSubscriptionUpdateTx(ctx, func(txCtx context.Context) error {
 		// Lock the row before reading its expiry. Without this lock, concurrent
 		// adjustments can both calculate from the same stale expiry and lose one
@@ -720,17 +724,7 @@ func (s *SubscriptionService) ExtendSubscription(ctx context.Context, subscripti
 		return nil, err
 	}
 
-	// 失效订阅缓存
-	s.InvalidateSubCache(sub.UserID, sub.GroupID)
-	if s.billingCacheService != nil {
-		userID, groupID := sub.UserID, sub.GroupID
-		go func() {
-			cacheCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = s.billingCacheService.InvalidateSubscription(cacheCtx, userID, groupID)
-		}()
-	}
-
+	s.maybeInvalidateAssignmentCaches(sub.UserID, sub.GroupID, deferCacheInvalidation)
 	return sub, nil
 }
 

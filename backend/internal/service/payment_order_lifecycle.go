@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
@@ -26,6 +28,7 @@ const (
 	rateLimitModeFixed         = "fixed"
 	checkPaidResultAlreadyPaid = "already_paid"
 	checkPaidResultCancelled   = "cancelled"
+	checkPaidResultUnpaid      = "unpaid"
 
 	pendingPaymentReconcileLimit = 20
 )
@@ -121,13 +124,55 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 	return s.cancelCore(ctx, o, OrderStatusCancelled, "admin", "admin cancelled order")
 }
 
-func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
+// AdminForceReleaseWalletHold lets an authenticated JWT administrator release a
+// frozen recharged-balance hold on a pending mixed order after verifying with the
+// gateway/merchant that no payment was received. Late payments arriving afterwards
+// are always treated as outside the recovery window (recorded for refund only).
+func (s *PaymentService) AdminForceReleaseWalletHold(ctx context.Context, orderID, actorID int64, reason string) (string, error) {
+	if actorID <= 0 {
+		return "", infraerrors.Forbidden("ADMIN_REQUIRED", "administrator identity is required")
+	}
+	reason = strings.TrimSpace(reason)
+	if reason == "" || utf8.RuneCountInString(reason) > 500 {
+		return "", infraerrors.BadRequest("WALLET_HOLD_RELEASE_REASON_REQUIRED", "provide verification reason of at most 500 characters")
+	}
+	o, err := s.entClient.PaymentOrder.Get(ctx, orderID)
+	if err != nil {
+		return "", infraerrors.NotFound("NOT_FOUND", "order not found")
+	}
+	if o.Status != OrderStatusPending || o.BalanceStatus != walletStatusFrozen || o.BalanceAmount <= 0 || o.PaidAt != nil {
+		return "", infraerrors.BadRequest("INVALID_STATUS", "order does not have an active frozen wallet hold")
+	}
+	// Perform a read-only upstream check first so an actually paid order is
+	// fulfilled instead of releasing its wallet hold.
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
-		if s.checkPaid(ctx, o) == checkPaidResultAlreadyPaid {
+		if outcome := s.reconcilePaid(ctx, o); outcome == checkPaidResultAlreadyPaid {
 			return checkPaidResultAlreadyPaid, nil
 		}
+		if prov, provErr := s.getOrderProvider(ctx, o); provErr == nil && prov != nil {
+			if cp, ok := prov.(payment.CancelableProvider); ok {
+				if queryRef := paymentOrderQueryReference(o, prov); queryRef != "" {
+					finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
+					_ = cp.CancelPayment(ctx, queryRef)
+					finishProviderCall()
+				}
+			}
+		}
 	}
-	c, err := s.entClient.PaymentOrder.Update().Where(paymentorder.IDEQ(o.ID), paymentorder.StatusEQ(OrderStatusPending)).SetStatus(fs).Save(ctx)
+	return s.forceReleaseWalletHoldTx(ctx, o, actorID, reason)
+}
+
+func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
+	if o.PaymentTradeNo != "" || o.PaymentType != "" {
+		outcome := s.checkPaid(ctx, o)
+		if outcome == checkPaidResultAlreadyPaid {
+			return checkPaidResultAlreadyPaid, nil
+		}
+		if o.BalanceStatus == walletStatusFrozen && outcome != checkPaidResultUnpaid {
+			return "", infraerrors.ServiceUnavailable("PAYMENT_STATUS_UNCONFIRMED", "could not confirm that the gateway order is unpaid")
+		}
+	}
+	c, err := s.closePaymentOrder(ctx, o, fs)
 	if err != nil {
 		return "", fmt.Errorf("update order status: %w", err)
 	}
@@ -137,6 +182,14 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 			auditAction = "ORDER_EXPIRED"
 		}
 		s.writeAuditLog(ctx, o.ID, auditAction, op, map[string]any{"detail": ad})
+	} else {
+		current, err := s.entClient.PaymentOrder.Get(ctx, o.ID)
+		if err != nil {
+			return "", err
+		}
+		if current.PaidAt != nil {
+			return checkPaidResultAlreadyPaid, nil
+		}
 	}
 	return checkPaidResultCancelled, nil
 }
@@ -162,7 +215,30 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 	resp, err := prov.QueryOrder(ctx, queryRef)
 	finishProviderCall()
 	if err != nil {
+		if errors.Is(err, payment.ErrOrderNotFound) {
+			if !opts.cancelIfUnpaid {
+				return ""
+			}
+			// Only release a frozen hold on explicit gateway absence after the
+			// order has passed expires_at; before expiry the buyer may still open
+			// a hosted checkout link and pay.
+			if !o.ExpiresAt.IsZero() && !s.walletNow().Before(o.ExpiresAt) {
+				if cp, ok := prov.(payment.CancelableProvider); ok {
+					finishCancelCall := servertiming.ObserveDependency(ctx, "payment")
+					_ = cp.CancelPayment(ctx, queryRef)
+					finishCancelCall()
+				}
+				if o.BalanceStatus == walletStatusFrozen {
+					return checkPaidResultUnpaid
+				}
+			}
+			return ""
+		}
 		slog.Warn("query upstream failed", "orderID", o.ID, "error", err)
+		return ""
+	}
+	if resp == nil {
+		slog.Warn("query upstream returned nil response", "orderID", o.ID)
 		return ""
 	}
 	if resp.Status == payment.ProviderStatusPaid {
@@ -183,7 +259,8 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		notificationTradeNo := o.PaymentTradeNo
 		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
 			if _, updateErr := s.entClient.PaymentOrder.Update().
-				Where(paymentorder.IDEQ(o.ID)).
+				Where(paymentorder.IDEQ(o.ID), paymentorder.PaymentTradeNoEQ(o.PaymentTradeNo),
+					paymentorder.StatusIn(OrderStatusPending, OrderStatusExpired)).
 				SetPaymentTradeNo(upstreamTradeNo).
 				Save(ctx); updateErr != nil {
 				slog.Error("persist upstream trade no during checkPaid failed", "orderID", o.ID, "tradeNo", upstreamTradeNo, "error", updateErr)
@@ -205,6 +282,10 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
 		_ = cp.CancelPayment(ctx, queryRef)
 		finishProviderCall()
+	}
+	if o.BalanceStatus == walletStatusFrozen &&
+		(resp.Status == payment.ProviderStatusPending || resp.Status == payment.ProviderStatusFailed) {
+		return checkPaidResultUnpaid
 	}
 	return ""
 }
@@ -289,7 +370,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 	if o.UserID != userID {
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
-	// Only verify orders that are still pending or recently expired
+	// Expired orders still need to be reconciled so paid orders can be refunded.
 	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, o)
 		if result == checkPaidResultAlreadyPaid {
@@ -377,7 +458,7 @@ func normalizeOrderLookupOutTradeNo(raw string) (string, error) {
 }
 
 func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) {
-	now := time.Now()
+	now := s.walletNow()
 	orders, err := s.entClient.PaymentOrder.Query().Where(paymentorder.StatusEQ(OrderStatusPending), paymentorder.ExpiresAtLTE(now)).All(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("query expired: %w", err)

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
@@ -392,15 +393,15 @@ func unsupportedRedeemTypeError(codeType string) error {
 
 // Redeem 使用兑换码
 func (s *RedeemService) Redeem(ctx context.Context, userID int64, code string) (*RedeemCode, error) {
-	return s.redeem(ctx, userID, code, enforceRedeemRateLimit)
+	return s.redeem(ctx, userID, code, enforceRedeemRateLimit, nil)
 }
 
 // redeemForPaymentFulfillment is restricted to trusted payment fulfillment.
 // Payment retries must not be blocked by, or contribute to, a user's public
 // redeem failure counter. All code validation and transactional updates remain
 // identical to the public redemption path.
-func (s *RedeemService) redeemForPaymentFulfillment(ctx context.Context, userID int64, code string) (*RedeemCode, error) {
-	return s.redeem(ContextSkipRedeemAffiliate(ctx), userID, code, bypassRedeemRateLimit)
+func (s *RedeemService) redeemForPaymentFulfillment(ctx context.Context, userID int64, code string, principal float64) (*RedeemCode, error) {
+	return s.redeem(ContextSkipRedeemAffiliate(ctx), userID, code, bypassRedeemRateLimit, &principal)
 }
 
 // RedeemForAdminFulfillment is restricted to trusted admin fulfillment.
@@ -408,10 +409,14 @@ func (s *RedeemService) redeemForPaymentFulfillment(ctx context.Context, userID 
 // redeem failure counter. Unlike payment fulfillment, the normal redeem-level
 // affiliate rebate remains enabled.
 func (s *RedeemService) RedeemForAdminFulfillment(ctx context.Context, userID int64, code string) (*RedeemCode, error) {
-	return s.redeem(ctx, userID, code, bypassRedeemRateLimit)
+	return s.redeem(ctx, userID, code, bypassRedeemRateLimit, nil)
 }
 
-func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, rateLimitPolicy redeemRateLimitPolicy) (*RedeemCode, error) {
+type onlineRechargeCreditor interface {
+	CreditOnlineRecharge(ctx context.Context, id int64, amount, principal float64) error
+}
+
+func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, rateLimitPolicy redeemRateLimitPolicy, paymentPrincipal *float64) (*RedeemCode, error) {
 	if rateLimitPolicy == enforceRedeemRateLimit {
 		if err := s.checkRedeemRateLimit(ctx, userID); err != nil {
 			return nil, err
@@ -448,6 +453,15 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 			s.incrementRedeemErrorCount(ctx, userID)
 		}
 		return nil, ErrRedeemCodeUsed
+	}
+	if paymentPrincipal == nil && strings.HasPrefix(code, "PAY-") {
+		reserved, err := s.entClient.PaymentOrder.Query().Where(paymentorder.RechargeCodeEQ(code)).Exist(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("check payment redeem code: %w", err)
+		}
+		if reserved {
+			return nil, ErrRedeemCodeNotFound
+		}
 	}
 
 	// 验证兑换码类型的前置条件。邀请码属于注册流程，不能通过普通兑换接口使用。
@@ -496,6 +510,14 @@ func (s *RedeemService) redeem(ctx context.Context, userID int64, code string, r
 			}
 			if err := s.redeemUserRepo.ApplyRedeemBalanceAdjustment(txCtx, userID, amount); err != nil {
 				return nil, fmt.Errorf("update user balance: %w", err)
+			}
+		} else if paymentPrincipal != nil {
+			repo, ok := s.userRepo.(onlineRechargeCreditor)
+			if !ok {
+				return nil, errors.New("user repository does not support online recharge credit")
+			}
+			if err := repo.CreditOnlineRecharge(txCtx, userID, amount, *paymentPrincipal); err != nil {
+				return nil, fmt.Errorf("credit online recharge: %w", err)
 			}
 		} else if err := s.userRepo.UpdateBalance(txCtx, userID, amount); err != nil {
 			return nil, fmt.Errorf("update user balance: %w", err)

@@ -61,6 +61,26 @@ export interface RefundResult {
   subscription_days_deducted?: number
 }
 
+export interface RefundReconciliation {
+  order_id: number
+  order_no: string
+  trade_no: string
+  attempt_id: string
+  gateway_amount: string
+  currency: string
+  provider?: string
+  submitted_at?: string
+  merchant_reference?: string
+  requires_gateway_refund_id?: boolean
+}
+
+export interface RefundReconciliationRequest {
+  attempt_id: string
+  outcome: 'success' | 'failed'
+  evidence: string
+  gateway_refund_id?: string
+}
+
 export const adminPaymentAPI = {
   // ==================== Config ====================
 
@@ -110,6 +130,11 @@ export const adminPaymentAPI = {
     return apiClient.post(`/admin/payment/orders/${id}/cancel`)
   },
 
+  /** Force-release a frozen wallet hold on a pending mixed order (JWT admin only) */
+  forceReleaseWalletHold(id: number, data: { reason: string }) {
+    return apiClient.post<{ message: string }>(`/admin/payment/orders/${id}/wallet-hold/release`, data)
+  },
+
   /** Retry recharge for a failed order */
   retryRecharge(id: number) {
     return apiClient.post(`/admin/payment/orders/${id}/retry`)
@@ -123,6 +148,14 @@ export const adminPaymentAPI = {
   /** Query and finalize a pending refund */
   queryRefund(id: number) {
     return apiClient.post<RefundResult>(`/admin/payment/orders/${id}/refund/query`)
+  },
+
+  getRefundReconciliation(id: number) {
+    return apiClient.get<RefundReconciliation>(`/admin/payment/orders/${id}/refund/reconciliation`)
+  },
+
+  resolveRefundReconciliation(id: number, data: RefundReconciliationRequest) {
+    return apiClient.post<{ outcome: RefundReconciliationRequest['outcome'] }>(`/admin/payment/orders/${id}/refund/reconciliation`, data)
   },
 
   // ==================== Channels ====================

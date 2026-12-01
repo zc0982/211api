@@ -55,6 +55,8 @@ func TestAPIContracts(t *testing.T) {
 						"role": "user",
 						"balance": 12.5,
 						"frozen_balance": 0,
+						"recharged_balance": 0,
+						"frozen_recharged_balance": 0,
 						"concurrency": 5,
 					"rpm_limit": 0,
 					"status": "active",

@@ -30,10 +30,20 @@ const (
 	FieldFeeRate = "fee_rate"
 	// FieldBonusAmount holds the string denoting the bonus_amount field in the database.
 	FieldBonusAmount = "bonus_amount"
+	// FieldBalanceAmount holds the string denoting the balance_amount field in the database.
+	FieldBalanceAmount = "balance_amount"
+	// FieldBalanceStatus holds the string denoting the balance_status field in the database.
+	FieldBalanceStatus = "balance_status"
+	// FieldWalletRecoveryDeadline holds the string denoting the wallet_recovery_deadline field in the database.
+	FieldWalletRecoveryDeadline = "wallet_recovery_deadline"
+	// FieldSettledRefundAmount holds the string denoting the settled_refund_amount field in the database.
+	FieldSettledRefundAmount = "settled_refund_amount"
 	// FieldRechargeCode holds the string denoting the recharge_code field in the database.
 	FieldRechargeCode = "recharge_code"
 	// FieldOutTradeNo holds the string denoting the out_trade_no field in the database.
 	FieldOutTradeNo = "out_trade_no"
+	// FieldClientIdempotencyKey holds the string denoting the client_idempotency_key field in the database.
+	FieldClientIdempotencyKey = "client_idempotency_key"
 	// FieldPaymentType holds the string denoting the payment_type field in the database.
 	FieldPaymentType = "payment_type"
 	// FieldPaymentTradeNo holds the string denoting the payment_trade_no field in the database.
@@ -60,6 +70,8 @@ const (
 	FieldProviderSnapshot = "provider_snapshot"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
+	// FieldRefundAttemptID holds the string denoting the refund_attempt_id field in the database.
+	FieldRefundAttemptID = "refund_attempt_id"
 	// FieldRefundAmount holds the string denoting the refund_amount field in the database.
 	FieldRefundAmount = "refund_amount"
 	// FieldRefundReason holds the string denoting the refund_reason field in the database.
@@ -118,8 +130,13 @@ var Columns = []string{
 	FieldPayAmount,
 	FieldFeeRate,
 	FieldBonusAmount,
+	FieldBalanceAmount,
+	FieldBalanceStatus,
+	FieldWalletRecoveryDeadline,
+	FieldSettledRefundAmount,
 	FieldRechargeCode,
 	FieldOutTradeNo,
+	FieldClientIdempotencyKey,
 	FieldPaymentType,
 	FieldPaymentTradeNo,
 	FieldPayURL,
@@ -133,6 +150,7 @@ var Columns = []string{
 	FieldProviderKey,
 	FieldProviderSnapshot,
 	FieldStatus,
+	FieldRefundAttemptID,
 	FieldRefundAmount,
 	FieldRefundReason,
 	FieldRefundAt,
@@ -171,12 +189,24 @@ var (
 	DefaultFeeRate float64
 	// DefaultBonusAmount holds the default value on creation for the "bonus_amount" field.
 	DefaultBonusAmount float64
+	// DefaultBalanceAmount holds the default value on creation for the "balance_amount" field.
+	DefaultBalanceAmount float64
+	// DefaultBalanceStatus holds the default value on creation for the "balance_status" field.
+	DefaultBalanceStatus string
+	// BalanceStatusValidator is a validator for the "balance_status" field. It is called by the builders before save.
+	BalanceStatusValidator func(string) error
+	// DefaultSettledRefundAmount holds the default value on creation for the "settled_refund_amount" field.
+	DefaultSettledRefundAmount float64
 	// RechargeCodeValidator is a validator for the "recharge_code" field. It is called by the builders before save.
 	RechargeCodeValidator func(string) error
 	// DefaultOutTradeNo holds the default value on creation for the "out_trade_no" field.
 	DefaultOutTradeNo string
 	// OutTradeNoValidator is a validator for the "out_trade_no" field. It is called by the builders before save.
 	OutTradeNoValidator func(string) error
+	// DefaultClientIdempotencyKey holds the default value on creation for the "client_idempotency_key" field.
+	DefaultClientIdempotencyKey string
+	// ClientIdempotencyKeyValidator is a validator for the "client_idempotency_key" field. It is called by the builders before save.
+	ClientIdempotencyKeyValidator func(string) error
 	// PaymentTypeValidator is a validator for the "payment_type" field. It is called by the builders before save.
 	PaymentTypeValidator func(string) error
 	// PaymentTradeNoValidator is a validator for the "payment_trade_no" field. It is called by the builders before save.
@@ -193,6 +223,10 @@ var (
 	DefaultStatus string
 	// StatusValidator is a validator for the "status" field. It is called by the builders before save.
 	StatusValidator func(string) error
+	// DefaultRefundAttemptID holds the default value on creation for the "refund_attempt_id" field.
+	DefaultRefundAttemptID string
+	// RefundAttemptIDValidator is a validator for the "refund_attempt_id" field. It is called by the builders before save.
+	RefundAttemptIDValidator func(string) error
 	// DefaultRefundAmount holds the default value on creation for the "refund_amount" field.
 	DefaultRefundAmount float64
 	// DefaultForceRefund holds the default value on creation for the "force_refund" field.
@@ -259,6 +293,26 @@ func ByBonusAmount(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldBonusAmount, opts...).ToFunc()
 }
 
+// ByBalanceAmount orders the results by the balance_amount field.
+func ByBalanceAmount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBalanceAmount, opts...).ToFunc()
+}
+
+// ByBalanceStatus orders the results by the balance_status field.
+func ByBalanceStatus(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldBalanceStatus, opts...).ToFunc()
+}
+
+// ByWalletRecoveryDeadline orders the results by the wallet_recovery_deadline field.
+func ByWalletRecoveryDeadline(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldWalletRecoveryDeadline, opts...).ToFunc()
+}
+
+// BySettledRefundAmount orders the results by the settled_refund_amount field.
+func BySettledRefundAmount(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSettledRefundAmount, opts...).ToFunc()
+}
+
 // ByRechargeCode orders the results by the recharge_code field.
 func ByRechargeCode(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRechargeCode, opts...).ToFunc()
@@ -267,6 +321,11 @@ func ByRechargeCode(opts ...sql.OrderTermOption) OrderOption {
 // ByOutTradeNo orders the results by the out_trade_no field.
 func ByOutTradeNo(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOutTradeNo, opts...).ToFunc()
+}
+
+// ByClientIdempotencyKey orders the results by the client_idempotency_key field.
+func ByClientIdempotencyKey(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldClientIdempotencyKey, opts...).ToFunc()
 }
 
 // ByPaymentType orders the results by the payment_type field.
@@ -327,6 +386,11 @@ func ByProviderKey(opts ...sql.OrderTermOption) OrderOption {
 // ByStatus orders the results by the status field.
 func ByStatus(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldStatus, opts...).ToFunc()
+}
+
+// ByRefundAttemptID orders the results by the refund_attempt_id field.
+func ByRefundAttemptID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRefundAttemptID, opts...).ToFunc()
 }
 
 // ByRefundAmount orders the results by the refund_amount field.

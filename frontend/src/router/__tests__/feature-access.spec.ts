@@ -210,3 +210,19 @@ describe('subscription route guard (opt-out flag)', () => {
     expect(next).toHaveBeenCalledWith('/admin/dashboard')
   })
 })
+
+describe('checkout access with online payments disabled', () => {
+  it.each(['/purchase', '/orders', '/admin/orders'])('keeps %s reachable until both switches are off', async (path) => {
+    appStore.publicSettingsLoaded = true
+    authStore.isAdmin = path.startsWith('/admin/')
+    appStore.cachedPublicSettings = { payment_enabled: false, subscription_enabled: true }
+    const opened = runGuard({ requiresCheckout: true }, path)
+    await opened.navigation
+    expect(opened.next).toHaveBeenCalledWith()
+
+    appStore.cachedPublicSettings = { payment_enabled: false, subscription_enabled: false }
+    const closed = runGuard({ requiresCheckout: true }, path)
+    await closed.navigation
+    expect(closed.next).toHaveBeenCalledWith(authStore.isAdmin ? '/admin/dashboard' : '/dashboard')
+  })
+})

@@ -31,20 +31,33 @@ export function currencySymbol(currency?: string | null): string {
   return PAYMENT_CURRENCY_SYMBOLS[normalized] || normalized
 }
 
-function paymentCurrencyFractionDigits(currency: string): number {
-  try {
-    return new Intl.NumberFormat(undefined, {
-      style: 'currency',
-      currency,
-    }).resolvedOptions().maximumFractionDigits ?? 2
-  } catch {
-    return 2
-  }
+const ZERO_DECIMAL_CURRENCIES = new Set([
+  'BIF', 'CLP', 'DJF', 'GNF', 'ISK', 'JPY', 'KMF', 'KRW', 'MGA',
+  'PYG', 'RWF', 'UGX', 'VND', 'VUV', 'XAF', 'XOF', 'XPF',
+])
+const THREE_DECIMAL_CURRENCIES = new Set(['BHD', 'IQD', 'JOD', 'KWD', 'LYD', 'OMR', 'TND'])
+
+export function currencyFractionDigits(currency?: string | null): number {
+  const normalized = normalizePaymentCurrency(currency)
+  if (ZERO_DECIMAL_CURRENCIES.has(normalized)) return 0
+  return THREE_DECIMAL_CURRENCIES.has(normalized) ? 3 : 2
+}
+
+export function formatOrderPaymentAmount(amount: number, currency?: string | null): string {
+  const symbol = currencySymbol(currency)
+  return symbol + (symbol === normalizePaymentCurrency(currency) ? ' ' : '') + amount.toFixed(currencyFractionDigits(currency))
+}
+
+export function paymentBaseAmount(amount: number, feeRate: number, currency?: string | null): number {
+  const scale = 10 ** currencyFractionDigits(currency)
+  const minorAmount = BigInt(Math.round(amount * scale))
+  const rate = BigInt(Math.round(Math.max(0, feeRate) * 10000))
+  return Number(minorAmount * 1000000n / (1000000n + rate)) / scale
 }
 
 export function formatPaymentAmount(amount: number, currency?: string | null, locale?: string): string {
   const normalized = normalizePaymentCurrency(currency)
-  const fractionDigits = paymentCurrencyFractionDigits(normalized)
+  const fractionDigits = currencyFractionDigits(normalized)
   try {
     return new Intl.NumberFormat(locale || undefined, {
       style: 'currency',

@@ -251,12 +251,18 @@ func (a *Alipay) QueryOrder(ctx context.Context, tradeNo string) (*payment.Query
 	result, err := client.TradeQuery(ctx, alipay.TradeQuery{OutTradeNo: tradeNo})
 	if err != nil {
 		if isTradeNotExist(err) {
-			return &payment.QueryOrderResponse{
-				TradeNo: tradeNo,
-				Status:  payment.ProviderStatusPending,
-			}, nil
+			return nil, fmt.Errorf("%w: alipay TradeQuery: %w", payment.ErrOrderNotFound, err)
 		}
 		return nil, fmt.Errorf("alipay TradeQuery: %w", err)
+	}
+	if result == nil {
+		return nil, fmt.Errorf("alipay TradeQuery: empty response")
+	}
+	if result.IsFailure() {
+		if isTradeNotExist(result.Error) {
+			return nil, fmt.Errorf("%w: alipay TradeQuery: %w", payment.ErrOrderNotFound, result.Error)
+		}
+		return nil, fmt.Errorf("alipay TradeQuery: %w", result.Error)
 	}
 
 	status := payment.ProviderStatusPending
@@ -345,10 +351,10 @@ func (a *Alipay) VerifyNotification(ctx context.Context, rawBody string, _ map[s
 func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*payment.RefundResponse, error) {
 	client, err := a.getClient()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: alipay init: %v", payment.ErrRefundRejected, err)
 	}
 
-	outRequestNo := fmt.Sprintf("%s%s%s", req.OrderID, alipayRefundRequestSep, alipayRefundRequestNoSuffix(req.Amount))
+	outRequestNo := a.RefundRequestID(req)
 	result, err := alipayTradeRefund(ctx, client, alipay.TradeRefund{
 		OutTradeNo:   req.OrderID,
 		RefundAmount: req.Amount,
@@ -362,6 +368,14 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		return nil, fmt.Errorf("alipay TradeRefund: empty response")
 	}
 
+	if result.IsFailure() {
+		return nil, fmt.Errorf("alipay TradeRefund: %w", result.Error)
+	}
+	if req.AttemptID != "" && (result.OutTradeNo != "" && result.OutTradeNo != req.OrderID ||
+		result.TradeNo != "" && req.TradeNo != "" && result.TradeNo != req.TradeNo) {
+		return nil, &payment.RefundEvidenceConflict{Provider: payment.TypeAlipay, TradeNo: result.TradeNo,
+			RequestID: outRequestNo, Status: result.FundChange, Currency: "CNY"}
+	}
 	refundStatus := payment.ProviderStatusPending
 	if result.FundChange == alipayFundChangeYes {
 		refundStatus = payment.ProviderStatusSuccess
@@ -372,6 +386,17 @@ func (a *Alipay) Refund(ctx context.Context, req payment.RefundRequest) (*paymen
 		RefundID: outRequestNo,
 		Status:   refundStatus,
 	}, nil
+}
+
+func (a *Alipay) RefundRequestID(req payment.RefundRequest) string {
+	if req.AttemptID != "" {
+		return "r-" + req.AttemptID
+	}
+	id := req.OrderID + alipayRefundRequestSep + alipayRefundRequestNoSuffix(req.Amount)
+	if req.Sequence != "" {
+		id += "-" + req.Sequence
+	}
+	return id
 }
 
 // alipayRefundRequestNoSuffix 生成跨重试稳定的 out_request_no 后缀。
@@ -392,7 +417,11 @@ func (a *Alipay) QueryRefund(ctx context.Context, req payment.RefundQueryRequest
 	orderID := strings.TrimSpace(req.OrderID)
 	outRequestNo := strings.TrimSpace(req.RefundID)
 	// 旧版本把支付宝交易号记为 RefundID，无法据此查询退款请求，只能人工核实。
-	if orderID == "" || !strings.HasPrefix(outRequestNo, orderID+alipayRefundRequestSep) {
+	expected := strings.HasPrefix(outRequestNo, orderID+alipayRefundRequestSep)
+	if req.AttemptID != "" {
+		expected = outRequestNo == "r-"+req.AttemptID
+	}
+	if orderID == "" || !expected {
 		return nil, infraerrors.BadRequest("REFUND_QUERY_UNSUPPORTED", "this refund was issued without a queryable refund request number; please verify manually")
 	}
 	client, err := a.getClient()
@@ -404,6 +433,9 @@ func (a *Alipay) QueryRefund(ctx context.Context, req payment.RefundQueryRequest
 		OutRequestNo: outRequestNo,
 	})
 	if err != nil {
+		if isRefundTransportUnavailable(err) {
+			return nil, fmt.Errorf("%w: alipay query refund: %w", payment.ErrRefundLookupUnavailable, err)
+		}
 		return nil, fmt.Errorf("alipay query refund: %w", err)
 	}
 	if result == nil {
@@ -416,10 +448,19 @@ func (a *Alipay) QueryRefund(ctx context.Context, req payment.RefundQueryRequest
 	}
 
 	status := payment.ProviderStatusPending
+	if req.AttemptID != "" && (result.RefundStatus != "" || result.OutRequestNo != "" || result.RefundAmount != "") {
+		amount, amountErr := payment.YuanToFen(result.RefundAmount)
+		expected, expectedErr := payment.YuanToFen(req.Amount)
+		if amountErr != nil || expectedErr != nil || amount != expected || strings.TrimSpace(result.OutRequestNo) != outRequestNo ||
+			(result.OutTradeNo != "" && result.OutTradeNo != orderID) || (result.TradeNo != "" && result.TradeNo != req.TradeNo) {
+			return nil, &payment.RefundEvidenceConflict{Provider: payment.TypeAlipay, TradeNo: result.TradeNo,
+				RequestID: result.OutRequestNo, Amount: result.RefundAmount, Currency: "CNY", Status: result.RefundStatus}
+		}
+	}
 	switch {
 	case strings.TrimSpace(result.RefundStatus) == alipayRefundStatusSucc:
 		status = payment.ProviderStatusSuccess
-	case strings.TrimSpace(result.OutRequestNo) == "" && strings.TrimSpace(result.RefundAmount) == "" &&
+	case req.AttemptID == "" && strings.TrimSpace(result.OutRequestNo) == "" && strings.TrimSpace(result.RefundAmount) == "" &&
 		alipayRefundAbsenceIsFinal(req.RequestedAt, time.Now()):
 		status = payment.ProviderStatusFailed
 	}
@@ -437,12 +478,15 @@ func (a *Alipay) CancelPayment(ctx context.Context, tradeNo string) error {
 		return err
 	}
 
-	_, err = client.TradeClose(ctx, alipay.TradeClose{OutTradeNo: tradeNo})
+	rsp, err := client.TradeClose(ctx, alipay.TradeClose{OutTradeNo: tradeNo})
 	if err != nil {
 		if isTradeNotExist(err) {
 			return nil
 		}
 		return fmt.Errorf("alipay TradeClose: %w", err)
+	}
+	if rsp != nil && rsp.IsFailure() && !isTradeNotExist(rsp.Error) {
+		return fmt.Errorf("alipay TradeClose: %w", rsp.Error)
 	}
 	return nil
 }

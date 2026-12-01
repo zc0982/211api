@@ -90,10 +90,11 @@ func TestCreateOrderInTx_WritesProviderSnapshot(t *testing.T) {
 		88,
 		0,
 		&payment.InstanceSelection{
-			InstanceID:     strconv.FormatInt(instance.ID, 10),
-			ProviderKey:    payment.TypeAlipay,
-			SupportedTypes: "alipay,alipay_direct",
-			PaymentMode:    "redirect",
+			InstanceID:      strconv.FormatInt(instance.ID, 10),
+			ConfigUpdatedAt: instance.UpdatedAt,
+			ProviderKey:     payment.TypeAlipay,
+			SupportedTypes:  "alipay,alipay_direct",
+			PaymentMode:     "redirect",
 			Config: map[string]string{
 				"secretKey": "do-not-copy",
 			},

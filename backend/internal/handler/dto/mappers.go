@@ -20,6 +20,8 @@ func UserFromServiceShallow(u *service.User) *User {
 		Role:                       u.Role,
 		Balance:                    u.Balance,
 		FrozenBalance:              u.FrozenBalance,
+		RechargedBalance:           service.DeductibleRechargedBalance(u.Balance, u.RechargedBalance),
+		FrozenRechargedBalance:     u.FrozenRechargedBalance,
 		Concurrency:                u.Concurrency,
 		Status:                     u.Status,
 		AllowedGroups:              u.AllowedGroups,

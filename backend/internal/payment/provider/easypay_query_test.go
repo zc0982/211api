@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -193,6 +194,50 @@ func TestEasyPayQueryOrderStatusMapping(t *testing.T) {
 				if got := gotForm.Get(key); got != want {
 					t.Fatalf("form[%s] = %q, want %q (form=%v)", key, got, want, gotForm)
 				}
+			}
+		})
+	}
+}
+
+func TestEasyPayQueryOrderDistinguishesExplicitOrderNotFoundFromLookupFailure(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name         string
+		body         string
+		wantNotFound bool
+	}{
+		{name: "caihong order no not found", body: `{"code":-1,"msg":"订单号不存在"}`, wantNotFound: true},
+		{name: "order not found zh", body: `{"code":0,"msg":"订单不存在"}`, wantNotFound: true},
+		{name: "order id not found zh", body: `{"code":-1,"msg":"订单编号不存在"}`, wantNotFound: true},
+		{name: "order not found en", body: `{"code":-1,"msg":"Order not found"}`, wantNotFound: true},
+		{name: "order does not exist en", body: `{"code":-1,"msg":"order does not exist"}`, wantNotFound: true},
+		{name: "merchant not exist zh must stay lookup failure", body: `{"code":-1,"msg":"商户不存在"}`, wantNotFound: false},
+		{name: "merchant does not exist en must stay lookup failure", body: `{"code":-1,"msg":"merchant does not exist"}`, wantNotFound: false},
+		{name: "account does not exist en must stay lookup failure", body: `{"code":-1,"msg":"account does not exist"}`, wantNotFound: false},
+		{name: "generic not exist must stay lookup failure", body: `{"code":-1,"msg":"not exist"}`, wantNotFound: false},
+		{name: "signature error must stay lookup failure", body: `{"code":-1,"msg":"签名错误"}`, wantNotFound: false},
+		{name: "empty msg failure must stay lookup failure", body: `{"code":-1,"msg":""}`, wantNotFound: false},
+	}
+
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+
+			prov := newTestEasyPay(t, server.URL)
+			resp, err := prov.QueryOrder(context.Background(), "sub2_order_1")
+			if err == nil {
+				t.Fatalf("QueryOrder succeeded (%+v), want error", resp)
+			}
+			gotNotFound := errors.Is(err, payment.ErrOrderNotFound)
+			if gotNotFound != tt.wantNotFound {
+				t.Fatalf("errors.Is(err, payment.ErrOrderNotFound) = %v, want %v (err=%v)", gotNotFound, tt.wantNotFound, err)
 			}
 		})
 	}

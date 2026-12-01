@@ -30277,8 +30277,15 @@ type PaymentOrderMutation struct {
 	addfee_rate              *float64
 	bonus_amount             *float64
 	addbonus_amount          *float64
+	balance_amount           *float64
+	addbalance_amount        *float64
+	balance_status           *string
+	wallet_recovery_deadline *time.Time
+	settled_refund_amount    *float64
+	addsettled_refund_amount *float64
 	recharge_code            *string
 	out_trade_no             *string
+	client_idempotency_key   *string
 	payment_type             *string
 	payment_trade_no         *string
 	pay_url                  *string
@@ -30295,6 +30302,7 @@ type PaymentOrderMutation struct {
 	provider_key             *string
 	provider_snapshot        *map[string]interface{}
 	status                   *string
+	refund_attempt_id        *string
 	refund_amount            *float64
 	addrefund_amount         *float64
 	refund_reason            *string
@@ -30800,6 +30808,203 @@ func (m *PaymentOrderMutation) ResetBonusAmount() {
 	m.addbonus_amount = nil
 }
 
+// SetBalanceAmount sets the "balance_amount" field.
+func (m *PaymentOrderMutation) SetBalanceAmount(f float64) {
+	m.balance_amount = &f
+	m.addbalance_amount = nil
+}
+
+// BalanceAmount returns the value of the "balance_amount" field in the mutation.
+func (m *PaymentOrderMutation) BalanceAmount() (r float64, exists bool) {
+	v := m.balance_amount
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBalanceAmount returns the old "balance_amount" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldBalanceAmount(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBalanceAmount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBalanceAmount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBalanceAmount: %w", err)
+	}
+	return oldValue.BalanceAmount, nil
+}
+
+// AddBalanceAmount adds f to the "balance_amount" field.
+func (m *PaymentOrderMutation) AddBalanceAmount(f float64) {
+	if m.addbalance_amount != nil {
+		*m.addbalance_amount += f
+	} else {
+		m.addbalance_amount = &f
+	}
+}
+
+// AddedBalanceAmount returns the value that was added to the "balance_amount" field in this mutation.
+func (m *PaymentOrderMutation) AddedBalanceAmount() (r float64, exists bool) {
+	v := m.addbalance_amount
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBalanceAmount resets all changes to the "balance_amount" field.
+func (m *PaymentOrderMutation) ResetBalanceAmount() {
+	m.balance_amount = nil
+	m.addbalance_amount = nil
+}
+
+// SetBalanceStatus sets the "balance_status" field.
+func (m *PaymentOrderMutation) SetBalanceStatus(s string) {
+	m.balance_status = &s
+}
+
+// BalanceStatus returns the value of the "balance_status" field in the mutation.
+func (m *PaymentOrderMutation) BalanceStatus() (r string, exists bool) {
+	v := m.balance_status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBalanceStatus returns the old "balance_status" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldBalanceStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBalanceStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBalanceStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBalanceStatus: %w", err)
+	}
+	return oldValue.BalanceStatus, nil
+}
+
+// ResetBalanceStatus resets all changes to the "balance_status" field.
+func (m *PaymentOrderMutation) ResetBalanceStatus() {
+	m.balance_status = nil
+}
+
+// SetWalletRecoveryDeadline sets the "wallet_recovery_deadline" field.
+func (m *PaymentOrderMutation) SetWalletRecoveryDeadline(t time.Time) {
+	m.wallet_recovery_deadline = &t
+}
+
+// WalletRecoveryDeadline returns the value of the "wallet_recovery_deadline" field in the mutation.
+func (m *PaymentOrderMutation) WalletRecoveryDeadline() (r time.Time, exists bool) {
+	v := m.wallet_recovery_deadline
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldWalletRecoveryDeadline returns the old "wallet_recovery_deadline" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldWalletRecoveryDeadline(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldWalletRecoveryDeadline is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldWalletRecoveryDeadline requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldWalletRecoveryDeadline: %w", err)
+	}
+	return oldValue.WalletRecoveryDeadline, nil
+}
+
+// ClearWalletRecoveryDeadline clears the value of the "wallet_recovery_deadline" field.
+func (m *PaymentOrderMutation) ClearWalletRecoveryDeadline() {
+	m.wallet_recovery_deadline = nil
+	m.clearedFields[paymentorder.FieldWalletRecoveryDeadline] = struct{}{}
+}
+
+// WalletRecoveryDeadlineCleared returns if the "wallet_recovery_deadline" field was cleared in this mutation.
+func (m *PaymentOrderMutation) WalletRecoveryDeadlineCleared() bool {
+	_, ok := m.clearedFields[paymentorder.FieldWalletRecoveryDeadline]
+	return ok
+}
+
+// ResetWalletRecoveryDeadline resets all changes to the "wallet_recovery_deadline" field.
+func (m *PaymentOrderMutation) ResetWalletRecoveryDeadline() {
+	m.wallet_recovery_deadline = nil
+	delete(m.clearedFields, paymentorder.FieldWalletRecoveryDeadline)
+}
+
+// SetSettledRefundAmount sets the "settled_refund_amount" field.
+func (m *PaymentOrderMutation) SetSettledRefundAmount(f float64) {
+	m.settled_refund_amount = &f
+	m.addsettled_refund_amount = nil
+}
+
+// SettledRefundAmount returns the value of the "settled_refund_amount" field in the mutation.
+func (m *PaymentOrderMutation) SettledRefundAmount() (r float64, exists bool) {
+	v := m.settled_refund_amount
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSettledRefundAmount returns the old "settled_refund_amount" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldSettledRefundAmount(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSettledRefundAmount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSettledRefundAmount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSettledRefundAmount: %w", err)
+	}
+	return oldValue.SettledRefundAmount, nil
+}
+
+// AddSettledRefundAmount adds f to the "settled_refund_amount" field.
+func (m *PaymentOrderMutation) AddSettledRefundAmount(f float64) {
+	if m.addsettled_refund_amount != nil {
+		*m.addsettled_refund_amount += f
+	} else {
+		m.addsettled_refund_amount = &f
+	}
+}
+
+// AddedSettledRefundAmount returns the value that was added to the "settled_refund_amount" field in this mutation.
+func (m *PaymentOrderMutation) AddedSettledRefundAmount() (r float64, exists bool) {
+	v := m.addsettled_refund_amount
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSettledRefundAmount resets all changes to the "settled_refund_amount" field.
+func (m *PaymentOrderMutation) ResetSettledRefundAmount() {
+	m.settled_refund_amount = nil
+	m.addsettled_refund_amount = nil
+}
+
 // SetRechargeCode sets the "recharge_code" field.
 func (m *PaymentOrderMutation) SetRechargeCode(s string) {
 	m.recharge_code = &s
@@ -30870,6 +31075,42 @@ func (m *PaymentOrderMutation) OldOutTradeNo(ctx context.Context) (v string, err
 // ResetOutTradeNo resets all changes to the "out_trade_no" field.
 func (m *PaymentOrderMutation) ResetOutTradeNo() {
 	m.out_trade_no = nil
+}
+
+// SetClientIdempotencyKey sets the "client_idempotency_key" field.
+func (m *PaymentOrderMutation) SetClientIdempotencyKey(s string) {
+	m.client_idempotency_key = &s
+}
+
+// ClientIdempotencyKey returns the value of the "client_idempotency_key" field in the mutation.
+func (m *PaymentOrderMutation) ClientIdempotencyKey() (r string, exists bool) {
+	v := m.client_idempotency_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldClientIdempotencyKey returns the old "client_idempotency_key" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldClientIdempotencyKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldClientIdempotencyKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldClientIdempotencyKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldClientIdempotencyKey: %w", err)
+	}
+	return oldValue.ClientIdempotencyKey, nil
+}
+
+// ResetClientIdempotencyKey resets all changes to the "client_idempotency_key" field.
+func (m *PaymentOrderMutation) ResetClientIdempotencyKey() {
+	m.client_idempotency_key = nil
 }
 
 // SetPaymentType sets the "payment_type" field.
@@ -31518,6 +31759,42 @@ func (m *PaymentOrderMutation) OldStatus(ctx context.Context) (v string, err err
 // ResetStatus resets all changes to the "status" field.
 func (m *PaymentOrderMutation) ResetStatus() {
 	m.status = nil
+}
+
+// SetRefundAttemptID sets the "refund_attempt_id" field.
+func (m *PaymentOrderMutation) SetRefundAttemptID(s string) {
+	m.refund_attempt_id = &s
+}
+
+// RefundAttemptID returns the value of the "refund_attempt_id" field in the mutation.
+func (m *PaymentOrderMutation) RefundAttemptID() (r string, exists bool) {
+	v := m.refund_attempt_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefundAttemptID returns the old "refund_attempt_id" field's value of the PaymentOrder entity.
+// If the PaymentOrder object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *PaymentOrderMutation) OldRefundAttemptID(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefundAttemptID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefundAttemptID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefundAttemptID: %w", err)
+	}
+	return oldValue.RefundAttemptID, nil
+}
+
+// ResetRefundAttemptID resets all changes to the "refund_attempt_id" field.
+func (m *PaymentOrderMutation) ResetRefundAttemptID() {
+	m.refund_attempt_id = nil
 }
 
 // SetRefundAmount sets the "refund_amount" field.
@@ -32343,7 +32620,7 @@ func (m *PaymentOrderMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *PaymentOrderMutation) Fields() []string {
-	fields := make([]string, 0, 40)
+	fields := make([]string, 0, 46)
 	if m.user != nil {
 		fields = append(fields, paymentorder.FieldUserID)
 	}
@@ -32368,11 +32645,26 @@ func (m *PaymentOrderMutation) Fields() []string {
 	if m.bonus_amount != nil {
 		fields = append(fields, paymentorder.FieldBonusAmount)
 	}
+	if m.balance_amount != nil {
+		fields = append(fields, paymentorder.FieldBalanceAmount)
+	}
+	if m.balance_status != nil {
+		fields = append(fields, paymentorder.FieldBalanceStatus)
+	}
+	if m.wallet_recovery_deadline != nil {
+		fields = append(fields, paymentorder.FieldWalletRecoveryDeadline)
+	}
+	if m.settled_refund_amount != nil {
+		fields = append(fields, paymentorder.FieldSettledRefundAmount)
+	}
 	if m.recharge_code != nil {
 		fields = append(fields, paymentorder.FieldRechargeCode)
 	}
 	if m.out_trade_no != nil {
 		fields = append(fields, paymentorder.FieldOutTradeNo)
+	}
+	if m.client_idempotency_key != nil {
+		fields = append(fields, paymentorder.FieldClientIdempotencyKey)
 	}
 	if m.payment_type != nil {
 		fields = append(fields, paymentorder.FieldPaymentType)
@@ -32412,6 +32704,9 @@ func (m *PaymentOrderMutation) Fields() []string {
 	}
 	if m.status != nil {
 		fields = append(fields, paymentorder.FieldStatus)
+	}
+	if m.refund_attempt_id != nil {
+		fields = append(fields, paymentorder.FieldRefundAttemptID)
 	}
 	if m.refund_amount != nil {
 		fields = append(fields, paymentorder.FieldRefundAmount)
@@ -32488,10 +32783,20 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.FeeRate()
 	case paymentorder.FieldBonusAmount:
 		return m.BonusAmount()
+	case paymentorder.FieldBalanceAmount:
+		return m.BalanceAmount()
+	case paymentorder.FieldBalanceStatus:
+		return m.BalanceStatus()
+	case paymentorder.FieldWalletRecoveryDeadline:
+		return m.WalletRecoveryDeadline()
+	case paymentorder.FieldSettledRefundAmount:
+		return m.SettledRefundAmount()
 	case paymentorder.FieldRechargeCode:
 		return m.RechargeCode()
 	case paymentorder.FieldOutTradeNo:
 		return m.OutTradeNo()
+	case paymentorder.FieldClientIdempotencyKey:
+		return m.ClientIdempotencyKey()
 	case paymentorder.FieldPaymentType:
 		return m.PaymentType()
 	case paymentorder.FieldPaymentTradeNo:
@@ -32518,6 +32823,8 @@ func (m *PaymentOrderMutation) Field(name string) (ent.Value, bool) {
 		return m.ProviderSnapshot()
 	case paymentorder.FieldStatus:
 		return m.Status()
+	case paymentorder.FieldRefundAttemptID:
+		return m.RefundAttemptID()
 	case paymentorder.FieldRefundAmount:
 		return m.RefundAmount()
 	case paymentorder.FieldRefundReason:
@@ -32577,10 +32884,20 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldFeeRate(ctx)
 	case paymentorder.FieldBonusAmount:
 		return m.OldBonusAmount(ctx)
+	case paymentorder.FieldBalanceAmount:
+		return m.OldBalanceAmount(ctx)
+	case paymentorder.FieldBalanceStatus:
+		return m.OldBalanceStatus(ctx)
+	case paymentorder.FieldWalletRecoveryDeadline:
+		return m.OldWalletRecoveryDeadline(ctx)
+	case paymentorder.FieldSettledRefundAmount:
+		return m.OldSettledRefundAmount(ctx)
 	case paymentorder.FieldRechargeCode:
 		return m.OldRechargeCode(ctx)
 	case paymentorder.FieldOutTradeNo:
 		return m.OldOutTradeNo(ctx)
+	case paymentorder.FieldClientIdempotencyKey:
+		return m.OldClientIdempotencyKey(ctx)
 	case paymentorder.FieldPaymentType:
 		return m.OldPaymentType(ctx)
 	case paymentorder.FieldPaymentTradeNo:
@@ -32607,6 +32924,8 @@ func (m *PaymentOrderMutation) OldField(ctx context.Context, name string) (ent.V
 		return m.OldProviderSnapshot(ctx)
 	case paymentorder.FieldStatus:
 		return m.OldStatus(ctx)
+	case paymentorder.FieldRefundAttemptID:
+		return m.OldRefundAttemptID(ctx)
 	case paymentorder.FieldRefundAmount:
 		return m.OldRefundAmount(ctx)
 	case paymentorder.FieldRefundReason:
@@ -32706,6 +33025,34 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetBonusAmount(v)
 		return nil
+	case paymentorder.FieldBalanceAmount:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBalanceAmount(v)
+		return nil
+	case paymentorder.FieldBalanceStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBalanceStatus(v)
+		return nil
+	case paymentorder.FieldWalletRecoveryDeadline:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetWalletRecoveryDeadline(v)
+		return nil
+	case paymentorder.FieldSettledRefundAmount:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSettledRefundAmount(v)
+		return nil
 	case paymentorder.FieldRechargeCode:
 		v, ok := value.(string)
 		if !ok {
@@ -32719,6 +33066,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetOutTradeNo(v)
+		return nil
+	case paymentorder.FieldClientIdempotencyKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetClientIdempotencyKey(v)
 		return nil
 	case paymentorder.FieldPaymentType:
 		v, ok := value.(string)
@@ -32810,6 +33164,13 @@ func (m *PaymentOrderMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetStatus(v)
+		return nil
+	case paymentorder.FieldRefundAttemptID:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefundAttemptID(v)
 		return nil
 	case paymentorder.FieldRefundAmount:
 		v, ok := value.(float64)
@@ -32950,6 +33311,12 @@ func (m *PaymentOrderMutation) AddedFields() []string {
 	if m.addbonus_amount != nil {
 		fields = append(fields, paymentorder.FieldBonusAmount)
 	}
+	if m.addbalance_amount != nil {
+		fields = append(fields, paymentorder.FieldBalanceAmount)
+	}
+	if m.addsettled_refund_amount != nil {
+		fields = append(fields, paymentorder.FieldSettledRefundAmount)
+	}
 	if m.addplan_id != nil {
 		fields = append(fields, paymentorder.FieldPlanID)
 	}
@@ -32978,6 +33345,10 @@ func (m *PaymentOrderMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedFeeRate()
 	case paymentorder.FieldBonusAmount:
 		return m.AddedBonusAmount()
+	case paymentorder.FieldBalanceAmount:
+		return m.AddedBalanceAmount()
+	case paymentorder.FieldSettledRefundAmount:
+		return m.AddedSettledRefundAmount()
 	case paymentorder.FieldPlanID:
 		return m.AddedPlanID()
 	case paymentorder.FieldSubscriptionGroupID:
@@ -33023,6 +33394,20 @@ func (m *PaymentOrderMutation) AddField(name string, value ent.Value) error {
 		}
 		m.AddBonusAmount(v)
 		return nil
+	case paymentorder.FieldBalanceAmount:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBalanceAmount(v)
+		return nil
+	case paymentorder.FieldSettledRefundAmount:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSettledRefundAmount(v)
+		return nil
 	case paymentorder.FieldPlanID:
 		v, ok := value.(int64)
 		if !ok {
@@ -33061,6 +33446,9 @@ func (m *PaymentOrderMutation) ClearedFields() []string {
 	var fields []string
 	if m.FieldCleared(paymentorder.FieldUserNotes) {
 		fields = append(fields, paymentorder.FieldUserNotes)
+	}
+	if m.FieldCleared(paymentorder.FieldWalletRecoveryDeadline) {
+		fields = append(fields, paymentorder.FieldWalletRecoveryDeadline)
 	}
 	if m.FieldCleared(paymentorder.FieldPayURL) {
 		fields = append(fields, paymentorder.FieldPayURL)
@@ -33135,6 +33523,9 @@ func (m *PaymentOrderMutation) ClearField(name string) error {
 	switch name {
 	case paymentorder.FieldUserNotes:
 		m.ClearUserNotes()
+		return nil
+	case paymentorder.FieldWalletRecoveryDeadline:
+		m.ClearWalletRecoveryDeadline()
 		return nil
 	case paymentorder.FieldPayURL:
 		m.ClearPayURL()
@@ -33225,11 +33616,26 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 	case paymentorder.FieldBonusAmount:
 		m.ResetBonusAmount()
 		return nil
+	case paymentorder.FieldBalanceAmount:
+		m.ResetBalanceAmount()
+		return nil
+	case paymentorder.FieldBalanceStatus:
+		m.ResetBalanceStatus()
+		return nil
+	case paymentorder.FieldWalletRecoveryDeadline:
+		m.ResetWalletRecoveryDeadline()
+		return nil
+	case paymentorder.FieldSettledRefundAmount:
+		m.ResetSettledRefundAmount()
+		return nil
 	case paymentorder.FieldRechargeCode:
 		m.ResetRechargeCode()
 		return nil
 	case paymentorder.FieldOutTradeNo:
 		m.ResetOutTradeNo()
+		return nil
+	case paymentorder.FieldClientIdempotencyKey:
+		m.ResetClientIdempotencyKey()
 		return nil
 	case paymentorder.FieldPaymentType:
 		m.ResetPaymentType()
@@ -33269,6 +33675,9 @@ func (m *PaymentOrderMutation) ResetField(name string) error {
 		return nil
 	case paymentorder.FieldStatus:
 		m.ResetStatus()
+		return nil
+	case paymentorder.FieldRefundAttemptID:
+		m.ResetRefundAttemptID()
 		return nil
 	case paymentorder.FieldRefundAmount:
 		m.ResetRefundAmount()
@@ -49240,6 +49649,10 @@ type UserMutation struct {
 	addbalance                    *float64
 	frozen_balance                *float64
 	addfrozen_balance             *float64
+	recharged_balance             *float64
+	addrecharged_balance          *float64
+	frozen_recharged_balance      *float64
+	addfrozen_recharged_balance   *float64
 	concurrency                   *int
 	addconcurrency                *int
 	status                        *string
@@ -49743,6 +50156,118 @@ func (m *UserMutation) AddedFrozenBalance() (r float64, exists bool) {
 func (m *UserMutation) ResetFrozenBalance() {
 	m.frozen_balance = nil
 	m.addfrozen_balance = nil
+}
+
+// SetRechargedBalance sets the "recharged_balance" field.
+func (m *UserMutation) SetRechargedBalance(f float64) {
+	m.recharged_balance = &f
+	m.addrecharged_balance = nil
+}
+
+// RechargedBalance returns the value of the "recharged_balance" field in the mutation.
+func (m *UserMutation) RechargedBalance() (r float64, exists bool) {
+	v := m.recharged_balance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRechargedBalance returns the old "recharged_balance" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldRechargedBalance(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRechargedBalance is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRechargedBalance requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRechargedBalance: %w", err)
+	}
+	return oldValue.RechargedBalance, nil
+}
+
+// AddRechargedBalance adds f to the "recharged_balance" field.
+func (m *UserMutation) AddRechargedBalance(f float64) {
+	if m.addrecharged_balance != nil {
+		*m.addrecharged_balance += f
+	} else {
+		m.addrecharged_balance = &f
+	}
+}
+
+// AddedRechargedBalance returns the value that was added to the "recharged_balance" field in this mutation.
+func (m *UserMutation) AddedRechargedBalance() (r float64, exists bool) {
+	v := m.addrecharged_balance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRechargedBalance resets all changes to the "recharged_balance" field.
+func (m *UserMutation) ResetRechargedBalance() {
+	m.recharged_balance = nil
+	m.addrecharged_balance = nil
+}
+
+// SetFrozenRechargedBalance sets the "frozen_recharged_balance" field.
+func (m *UserMutation) SetFrozenRechargedBalance(f float64) {
+	m.frozen_recharged_balance = &f
+	m.addfrozen_recharged_balance = nil
+}
+
+// FrozenRechargedBalance returns the value of the "frozen_recharged_balance" field in the mutation.
+func (m *UserMutation) FrozenRechargedBalance() (r float64, exists bool) {
+	v := m.frozen_recharged_balance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFrozenRechargedBalance returns the old "frozen_recharged_balance" field's value of the User entity.
+// If the User object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserMutation) OldFrozenRechargedBalance(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFrozenRechargedBalance is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFrozenRechargedBalance requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFrozenRechargedBalance: %w", err)
+	}
+	return oldValue.FrozenRechargedBalance, nil
+}
+
+// AddFrozenRechargedBalance adds f to the "frozen_recharged_balance" field.
+func (m *UserMutation) AddFrozenRechargedBalance(f float64) {
+	if m.addfrozen_recharged_balance != nil {
+		*m.addfrozen_recharged_balance += f
+	} else {
+		m.addfrozen_recharged_balance = &f
+	}
+}
+
+// AddedFrozenRechargedBalance returns the value that was added to the "frozen_recharged_balance" field in this mutation.
+func (m *UserMutation) AddedFrozenRechargedBalance() (r float64, exists bool) {
+	v := m.addfrozen_recharged_balance
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetFrozenRechargedBalance resets all changes to the "frozen_recharged_balance" field.
+func (m *UserMutation) ResetFrozenRechargedBalance() {
+	m.frozen_recharged_balance = nil
+	m.addfrozen_recharged_balance = nil
 }
 
 // SetConcurrency sets the "concurrency" field.
@@ -51239,7 +51764,7 @@ func (m *UserMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserMutation) Fields() []string {
-	fields := make([]string, 0, 25)
+	fields := make([]string, 0, 27)
 	if m.created_at != nil {
 		fields = append(fields, user.FieldCreatedAt)
 	}
@@ -51263,6 +51788,12 @@ func (m *UserMutation) Fields() []string {
 	}
 	if m.frozen_balance != nil {
 		fields = append(fields, user.FieldFrozenBalance)
+	}
+	if m.recharged_balance != nil {
+		fields = append(fields, user.FieldRechargedBalance)
+	}
+	if m.frozen_recharged_balance != nil {
+		fields = append(fields, user.FieldFrozenRechargedBalance)
 	}
 	if m.concurrency != nil {
 		fields = append(fields, user.FieldConcurrency)
@@ -51339,6 +51870,10 @@ func (m *UserMutation) Field(name string) (ent.Value, bool) {
 		return m.Balance()
 	case user.FieldFrozenBalance:
 		return m.FrozenBalance()
+	case user.FieldRechargedBalance:
+		return m.RechargedBalance()
+	case user.FieldFrozenRechargedBalance:
+		return m.FrozenRechargedBalance()
 	case user.FieldConcurrency:
 		return m.Concurrency()
 	case user.FieldStatus:
@@ -51398,6 +51933,10 @@ func (m *UserMutation) OldField(ctx context.Context, name string) (ent.Value, er
 		return m.OldBalance(ctx)
 	case user.FieldFrozenBalance:
 		return m.OldFrozenBalance(ctx)
+	case user.FieldRechargedBalance:
+		return m.OldRechargedBalance(ctx)
+	case user.FieldFrozenRechargedBalance:
+		return m.OldFrozenRechargedBalance(ctx)
 	case user.FieldConcurrency:
 		return m.OldConcurrency(ctx)
 	case user.FieldStatus:
@@ -51496,6 +52035,20 @@ func (m *UserMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetFrozenBalance(v)
+		return nil
+	case user.FieldRechargedBalance:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRechargedBalance(v)
+		return nil
+	case user.FieldFrozenRechargedBalance:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFrozenRechargedBalance(v)
 		return nil
 	case user.FieldConcurrency:
 		v, ok := value.(int)
@@ -51630,6 +52183,12 @@ func (m *UserMutation) AddedFields() []string {
 	if m.addfrozen_balance != nil {
 		fields = append(fields, user.FieldFrozenBalance)
 	}
+	if m.addrecharged_balance != nil {
+		fields = append(fields, user.FieldRechargedBalance)
+	}
+	if m.addfrozen_recharged_balance != nil {
+		fields = append(fields, user.FieldFrozenRechargedBalance)
+	}
 	if m.addconcurrency != nil {
 		fields = append(fields, user.FieldConcurrency)
 	}
@@ -51654,6 +52213,10 @@ func (m *UserMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedBalance()
 	case user.FieldFrozenBalance:
 		return m.AddedFrozenBalance()
+	case user.FieldRechargedBalance:
+		return m.AddedRechargedBalance()
+	case user.FieldFrozenRechargedBalance:
+		return m.AddedFrozenRechargedBalance()
 	case user.FieldConcurrency:
 		return m.AddedConcurrency()
 	case user.FieldBalanceNotifyThreshold:
@@ -51684,6 +52247,20 @@ func (m *UserMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddFrozenBalance(v)
+		return nil
+	case user.FieldRechargedBalance:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRechargedBalance(v)
+		return nil
+	case user.FieldFrozenRechargedBalance:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddFrozenRechargedBalance(v)
 		return nil
 	case user.FieldConcurrency:
 		v, ok := value.(int)
@@ -51802,6 +52379,12 @@ func (m *UserMutation) ResetField(name string) error {
 		return nil
 	case user.FieldFrozenBalance:
 		m.ResetFrozenBalance()
+		return nil
+	case user.FieldRechargedBalance:
+		m.ResetRechargedBalance()
+		return nil
+	case user.FieldFrozenRechargedBalance:
+		m.ResetFrozenRechargedBalance()
 		return nil
 	case user.FieldConcurrency:
 		m.ResetConcurrency()

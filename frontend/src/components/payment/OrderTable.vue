@@ -12,9 +12,10 @@
         <span v-if="row.user_notes" class="ml-1 text-xs text-gray-400">({{ row.user_notes }})</span>
       </div>
     </template>
-    <template #cell-pay_amount="{ value, row }">
+    <template #cell-pay_amount="{ row }">
       <div class="text-sm">
-        <span class="font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol(row) }}{{ value.toFixed(2) }}</span>
+        <span class="font-medium text-gray-900 dark:text-white">{{ formatOrderPaymentAmount(row.pay_amount, row.currency) }}
+        <span v-if="walletAmountLine(row)" class="block text-xs text-gray-500">{{ walletAmountLine(row) }}</span></span>
         <span v-if="row.fee_rate > 0" class="ml-1 text-xs text-gray-400" :title="t('payment.orders.fee') + ': ' + row.fee_rate + '%'">
           ({{ t('payment.orders.fee') }} {{ row.fee_rate }}%)
         </span>
@@ -26,8 +27,8 @@
         </div>
       </div>
     </template>
-    <template #cell-payment_type="{ value }">
-      <span class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.methods.' + value, value) }}</span>
+    <template #cell-payment_type="{ row }">
+      <span class="text-sm text-gray-700 dark:text-gray-300">{{ walletMethodLabel(row) }}</span>
     </template>
     <template #cell-status="{ value }">
       <OrderStatusBadge :status="value" />
@@ -48,7 +49,8 @@ import type { PaymentOrder } from '@/types/payment'
 import type { Column } from '@/components/common/types'
 import DataTable from '@/components/common/DataTable.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
-import { currencySymbol } from '@/components/payment/currency'
+import { usePaymentWalletLabels } from '@/components/payment/usePaymentWalletLabels'
+import { currencySymbol, formatOrderPaymentAmount } from '@/components/payment/currency'
 
 const { t } = useI18n()
 
@@ -62,9 +64,7 @@ function formatDate(dateStr: string) { return new Date(dateStr).toLocaleString()
 
 const creditedAmountSymbol = currencySymbol('USD')
 
-function paymentAmountSymbol(order: PaymentOrder): string {
-  return currencySymbol(order.currency)
-}
+const { walletAmountLine, walletMethodLabel } = usePaymentWalletLabels()
 
 const columns = computed((): Column[] => {
   const cols: Column[] = [

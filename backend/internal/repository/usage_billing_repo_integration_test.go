@@ -106,6 +106,9 @@ func TestUsageBillingRepositoryApply_DeduplicatesSubscriptionBilling(t *testing.
 		UserID:  user.ID,
 		GroupID: group.ID,
 	})
+	t.Cleanup(func() {
+		_, _ = integrationDB.ExecContext(context.Background(), "DELETE FROM user_subscriptions WHERE id = $1", subscription.ID)
+	})
 
 	requestID := uuid.NewString()
 	cmd := &service.UsageBillingCommand{

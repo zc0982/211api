@@ -45,13 +45,16 @@
               <Icon name="refresh" size="sm" />
               {{ t('payment.admin.retryRefund') }}
             </button>
-            <button v-else-if="row.status === 'REFUND_PENDING'" :disabled="refundQueryingIds.has(row.id)" @click="handleQueryRefund(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 disabled:opacity-60 dark:text-orange-400 dark:hover:bg-orange-900/20">
+            <button v-else-if="row.status === 'REFUND_PENDING' || (row.status === 'REFUNDING' && row.refund_attempt_id)" :disabled="refundQueryingIds.has(row.id)" @click="handleQueryRefund(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-orange-600 hover:bg-orange-50 disabled:opacity-60 dark:text-orange-400 dark:hover:bg-orange-900/20">
               <Icon name="refresh" size="sm" :class="refundQueryingIds.has(row.id) ? 'animate-spin' : ''" />
-              {{ t('payment.admin.queryRefundStatus') }}
+              {{ t(row.status === 'REFUNDING' ? 'payment.wallet.resumeRefundProcessing' : 'payment.admin.queryRefundStatus') }}
             </button>
-            <button v-else-if="row.status === 'COMPLETED' || row.status === 'PARTIALLY_REFUNDED'" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
+            <button v-else-if="row.status === 'COMPLETED' || (row.status === 'PARTIALLY_REFUNDED' && row.order_type === 'subscription' && (row.settled_refund_amount ?? 0) > 0) || isPaidFailedWalletOrder(row)" @click="openRefundDialog(row)" class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">
               <Icon name="dollar" size="sm" />
               {{ t('payment.admin.refund') }}
+            </button>
+            <button v-if="canReconcileRefund(row)" :disabled="reconcileLoading" type="button" class="btn btn-secondary px-2 py-1 text-xs" @click="openRefundReconciliation(row)">
+              {{ t('payment.wallet.reconcileTitle') }}
             </button>
           </div>
         </template>
@@ -67,8 +70,8 @@
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.orderNo') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ selectedOrder.out_trade_no }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.status') }}</p><OrderStatusBadge :status="selectedOrder.status" /></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.amount') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ creditedAmountSymbol }}{{ selectedOrder.amount.toFixed(2) }}</p></div>
-          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol(selectedOrder) }}{{ selectedOrder.pay_amount.toFixed(2) }}</p></div>
-          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ t('payment.methods.' + selectedOrder.payment_type, selectedOrder.payment_type) }}</p></div>
+          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</p><p class="text-sm font-medium text-gray-900 dark:text-white">{{ formatOrderPaymentAmount(selectedOrder.pay_amount, selectedOrder.currency) }}</p><p v-if="walletAmountLine(selectedOrder)" class="font-mono text-xs text-gray-500">{{ walletAmountLine(selectedOrder) }}</p></div>
+          <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.paymentMethod') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ walletMethodLabel(selectedOrder) }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.feeRate') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ selectedOrder.fee_rate }}%</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.orders.createdAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.created_at) }}</p></div>
           <div><p class="text-xs text-gray-500 dark:text-gray-400">{{ t('payment.admin.expiresAt') }}</p><p class="text-sm text-gray-700 dark:text-gray-300">{{ formatDateTime(selectedOrder.expires_at) }}</p></div>
@@ -112,14 +115,29 @@
     </BaseDialog>
 
     <AdminRefundDialog :show="showRefundDialog" :order="selectedOrder" :submitting="refundSubmitting" :require-force="refundRequireForce" :warning="refundWarning" @confirm="handleRefund" @cancel="closeRefundDialog" />
+    <AdminRefundReconcileDialog
+      v-if="reconcileDetails"
+      :details="reconcileDetails"
+      :submitting="reconcileSubmitting"
+      @close="reconcileDetails = null"
+      @submit="resolveRefundReconciliation"
+    />
+    <AdminWalletHoldReleaseDialog
+      v-if="forceReleaseOrder"
+      :order="forceReleaseOrder"
+      :submitting="forceReleaseSubmitting"
+      @close="forceReleaseOrder = null"
+      @submit="handleForceReleaseWalletHold"
+    />
   </AppLayout>
 </template>
 
 <script setup lang="ts">
+import { usePaymentWalletLabels } from '@/components/payment/usePaymentWalletLabels'
 import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
-import { adminPaymentAPI } from '@/api/admin/payment'
+import { adminPaymentAPI, type RefundReconciliation, type RefundReconciliationRequest } from '@/api/admin/payment'
 import { extractI18nErrorMessage } from '@/utils/apiError'
 import { formatOrderDateTime } from '@/components/payment/orderUtils'
 import type { PaymentOrder } from '@/types/payment'
@@ -129,9 +147,11 @@ import BaseDialog from '@/components/common/BaseDialog.vue'
 import Select from '@/components/common/Select.vue'
 import Icon from '@/components/icons/Icon.vue'
 import AdminRefundDialog from '@/components/admin/payment/AdminRefundDialog.vue'
+import AdminRefundReconcileDialog from '@/components/admin/payment/AdminRefundReconcileDialog.vue'
+import AdminWalletHoldReleaseDialog from '@/components/admin/payment/AdminWalletHoldReleaseDialog.vue'
 import OrderStatusBadge from '@/components/payment/OrderStatusBadge.vue'
 import OrderTable from '@/components/payment/OrderTable.vue'
-import { currencySymbol } from '@/components/payment/currency'
+import { currencySymbol, formatOrderPaymentAmount } from '@/components/payment/currency'
 
 interface AuditLog {
   id: number
@@ -142,6 +162,12 @@ interface AuditLog {
 }
 
 const { t } = useI18n()
+const { walletMethodLabel, walletAmountLine } = usePaymentWalletLabels()
+
+function isPaidFailedWalletOrder(order: PaymentOrder): boolean {
+  return order.status === 'FAILED' && !!order.paid_at &&
+    (order.balance_status === 'RELEASED' || order.balance_status === 'FROZEN' || order.balance_status === 'CAPTURED')
+}
 const appStore = useAppStore()
 
 const ordersLoading = ref(false)
@@ -156,12 +182,13 @@ const refundSubmitting = ref(false)
 const refundRequireForce = ref(false)
 const refundWarning = ref('')
 const refundQueryingIds = ref(new Set<number>())
+const reconcileDetails = ref<RefundReconciliation | null>(null)
+const reconcileLoading = ref(false)
+const reconcileSubmitting = ref(false)
+const forceReleaseOrder = ref<PaymentOrder | null>(null)
+const forceReleaseSubmitting = ref(false)
 const orderAuditLogs = ref<AuditLog[]>([])
 const creditedAmountSymbol = currencySymbol('USD')
-
-function paymentAmountSymbol(order: PaymentOrder | null | undefined): string {
-  return currencySymbol(order?.currency)
-}
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 function debounceLoadOrders() {
@@ -229,7 +256,30 @@ async function showOrderDetail(order: PaymentOrder) {
 
 async function handleCancelOrder(order: PaymentOrder) {
   try { await adminPaymentAPI.cancelOrder(order.id); appStore.showSuccess(t('payment.admin.orderCancelled')); loadOrders() }
-  catch (err: unknown) { appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error'))) }
+  catch (err: unknown) {
+    const apiErr = err as { reason?: string } | null
+    if (apiErr?.reason === 'PAYMENT_STATUS_UNCONFIRMED' && order.balance_status === 'FROZEN') {
+      forceReleaseOrder.value = order
+      return
+    }
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  }
+}
+
+async function handleForceReleaseWalletHold(reason: string) {
+  if (!forceReleaseOrder.value || forceReleaseSubmitting.value) return
+  forceReleaseSubmitting.value = true
+  try {
+    await adminPaymentAPI.forceReleaseWalletHold(forceReleaseOrder.value.id, { reason })
+    forceReleaseOrder.value = null
+    appStore.showSuccess(t('payment.wallet.forceReleaseSaved'))
+    await loadOrders()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+    await loadOrders()
+  } finally {
+    forceReleaseSubmitting.value = false
+  }
 }
 
 async function handleRetryOrder(order: PaymentOrder) {
@@ -302,6 +352,39 @@ async function handleQueryRefund(order: PaymentOrder) {
     const next = new Set(refundQueryingIds.value)
     next.delete(order.id)
     refundQueryingIds.value = next
+  }
+}
+
+function canReconcileRefund(order: PaymentOrder): boolean {
+  return ['easypay', 'airwallex', 'stripe'].includes(order.provider_key ?? '') && !!order.refund_attempt_id &&
+    (order.status === 'REFUND_PENDING' || order.status === 'REFUNDING')
+}
+
+async function openRefundReconciliation(order: PaymentOrder) {
+  if (reconcileLoading.value) return
+  reconcileLoading.value = true
+  try {
+    reconcileDetails.value = (await adminPaymentAPI.getRefundReconciliation(order.id)).data
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+  } finally {
+    reconcileLoading.value = false
+  }
+}
+
+async function resolveRefundReconciliation(request: RefundReconciliationRequest) {
+  if (!reconcileDetails.value || reconcileSubmitting.value) return
+  reconcileSubmitting.value = true
+  try {
+    await adminPaymentAPI.resolveRefundReconciliation(reconcileDetails.value.order_id, request)
+    reconcileDetails.value = null
+    appStore.showSuccess(t('payment.wallet.reconcileSaved'))
+    await loadOrders()
+  } catch (err: unknown) {
+    appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
+    await loadOrders()
+  } finally {
+    reconcileSubmitting.value = false
   }
 }
 

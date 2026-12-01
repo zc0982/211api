@@ -48,6 +48,8 @@ export interface PaymentConfig {
 }
 
 export interface MethodLimit {
+  subscription_limits?: Array<{ single_min: number; single_max: number; daily_remaining?: number }>
+  currency_fraction_digits?: number
   currency?: string
   display_name?: string
   daily_limit: number
@@ -68,6 +70,9 @@ export interface MethodLimitsResponse {
 
 /** Response from /payment/checkout-info API — single call for the payment page */
 export interface CheckoutInfoResponse {
+  payment_enabled?: boolean
+  deductible_balance?: number
+  total_balance?: number
   methods: Record<string, MethodLimit>
   global_min: number
   global_max: number
@@ -103,6 +108,11 @@ export interface PaymentOrder {
   fee_rate: number
   /** 充值赠送额度（USD），已计入 amount */
   bonus_amount?: number
+  balance_amount?: number
+  balance_status?: 'NONE' | 'FROZEN' | 'CAPTURED' | 'RELEASED' | 'REFUNDED'
+  settled_refund_amount?: number
+  provider_key?: string
+  refund_attempt_id?: string
   payment_type: string
   out_trade_no: string
   status: OrderStatus
@@ -185,6 +195,9 @@ export interface CreateOrderRequest {
   payment_type: string
   order_type: string
   plan_id?: number
+  use_balance?: boolean
+  expected_quote?: { balance_amount: number; pay_amount: number; currency: string }
+  idempotency_key?: string
   return_url?: string
   payment_source?: string
   openid?: string
@@ -192,7 +205,7 @@ export interface CreateOrderRequest {
   is_mobile?: boolean
 }
 
-export type CreateOrderResultType = 'order_created' | 'oauth_required' | 'jsapi_ready'
+export type CreateOrderResultType = 'order_created' | 'oauth_required' | 'jsapi_ready' | 'completed'
 
 export interface WechatOAuthInfo {
   authorize_url?: string
@@ -225,6 +238,8 @@ export interface CreateOrderResult {
   pay_amount: number
   fee_rate: number
   bonus_amount?: number
+  balance_amount?: number
+  balance_status?: PaymentOrder['balance_status']
   expires_at: string
   result_type?: CreateOrderResultType
   payment_type?: string

@@ -46,12 +46,25 @@ func (PaymentOrder) Fields() []ent.Field {
 		field.Float("amount").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,2)"}),
 		field.Float("pay_amount").
-			SchemaType(map[string]string{dialect.Postgres: "decimal(20,2)"}),
+			SchemaType(map[string]string{dialect.Postgres: "decimal(21,3)"}),
 		field.Float("fee_rate").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(0),
 		// 充值赠送额度（USD）。已计入 amount；单独记录用于订单展示与推广返利基数剔除。
 		field.Float("bonus_amount").
+			SchemaType(map[string]string{dialect.Postgres: "decimal(20,2)"}).
+			Default(0),
+		field.Float("balance_amount").
+			SchemaType(map[string]string{dialect.Postgres: "decimal(20,2)"}).
+			Default(0),
+		field.String("balance_status").
+			MaxLen(20).
+			Default("NONE"),
+		field.Time("wallet_recovery_deadline").
+			Optional().
+			Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "timestamptz"}),
+		field.Float("settled_refund_amount").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,2)"}).
 			Default(0),
 		field.String("recharge_code").
@@ -60,6 +73,9 @@ func (PaymentOrder) Fields() []ent.Field {
 		// 支付信息
 		field.String("out_trade_no").
 			MaxLen(64).
+			Default(""),
+		field.String("client_idempotency_key").
+			MaxLen(128).
 			Default(""),
 		field.String("payment_type").
 			MaxLen(30),
@@ -109,6 +125,9 @@ func (PaymentOrder) Fields() []ent.Field {
 			Default("PENDING"),
 
 		// 退款信息
+		field.String("refund_attempt_id").
+			MaxLen(32).
+			Default(""),
 		field.Float("refund_amount").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(20,2)"}).
 			Default(0),
@@ -192,6 +211,9 @@ func (PaymentOrder) Indexes() []ent.Index {
 		index.Fields("out_trade_no").
 			Unique().
 			Annotations(entsql.IndexWhere("out_trade_no <> ''")),
+		index.Fields("user_id", "client_idempotency_key").
+			Unique().
+			Annotations(entsql.IndexWhere("client_idempotency_key <> ''")),
 		index.Fields("user_id"),
 		index.Fields("status"),
 		index.Fields("expires_at"),

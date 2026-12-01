@@ -95,6 +95,26 @@ func BonusAmount(v float64) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldBonusAmount, v))
 }
 
+// BalanceAmount applies equality check predicate on the "balance_amount" field. It's identical to BalanceAmountEQ.
+func BalanceAmount(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldBalanceAmount, v))
+}
+
+// BalanceStatus applies equality check predicate on the "balance_status" field. It's identical to BalanceStatusEQ.
+func BalanceStatus(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldBalanceStatus, v))
+}
+
+// WalletRecoveryDeadline applies equality check predicate on the "wallet_recovery_deadline" field. It's identical to WalletRecoveryDeadlineEQ.
+func WalletRecoveryDeadline(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldWalletRecoveryDeadline, v))
+}
+
+// SettledRefundAmount applies equality check predicate on the "settled_refund_amount" field. It's identical to SettledRefundAmountEQ.
+func SettledRefundAmount(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldSettledRefundAmount, v))
+}
+
 // RechargeCode applies equality check predicate on the "recharge_code" field. It's identical to RechargeCodeEQ.
 func RechargeCode(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldRechargeCode, v))
@@ -103,6 +123,11 @@ func RechargeCode(v string) predicate.PaymentOrder {
 // OutTradeNo applies equality check predicate on the "out_trade_no" field. It's identical to OutTradeNoEQ.
 func OutTradeNo(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldOutTradeNo, v))
+}
+
+// ClientIdempotencyKey applies equality check predicate on the "client_idempotency_key" field. It's identical to ClientIdempotencyKeyEQ.
+func ClientIdempotencyKey(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldClientIdempotencyKey, v))
 }
 
 // PaymentType applies equality check predicate on the "payment_type" field. It's identical to PaymentTypeEQ.
@@ -163,6 +188,11 @@ func ProviderKey(v string) predicate.PaymentOrder {
 // Status applies equality check predicate on the "status" field. It's identical to StatusEQ.
 func Status(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldStatus, v))
+}
+
+// RefundAttemptID applies equality check predicate on the "refund_attempt_id" field. It's identical to RefundAttemptIDEQ.
+func RefundAttemptID(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldRefundAttemptID, v))
 }
 
 // RefundAmount applies equality check predicate on the "refund_amount" field. It's identical to RefundAmountEQ.
@@ -635,6 +665,201 @@ func BonusAmountLTE(v float64) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldLTE(FieldBonusAmount, v))
 }
 
+// BalanceAmountEQ applies the EQ predicate on the "balance_amount" field.
+func BalanceAmountEQ(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldBalanceAmount, v))
+}
+
+// BalanceAmountNEQ applies the NEQ predicate on the "balance_amount" field.
+func BalanceAmountNEQ(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldBalanceAmount, v))
+}
+
+// BalanceAmountIn applies the In predicate on the "balance_amount" field.
+func BalanceAmountIn(vs ...float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldBalanceAmount, vs...))
+}
+
+// BalanceAmountNotIn applies the NotIn predicate on the "balance_amount" field.
+func BalanceAmountNotIn(vs ...float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldBalanceAmount, vs...))
+}
+
+// BalanceAmountGT applies the GT predicate on the "balance_amount" field.
+func BalanceAmountGT(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldBalanceAmount, v))
+}
+
+// BalanceAmountGTE applies the GTE predicate on the "balance_amount" field.
+func BalanceAmountGTE(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldBalanceAmount, v))
+}
+
+// BalanceAmountLT applies the LT predicate on the "balance_amount" field.
+func BalanceAmountLT(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldBalanceAmount, v))
+}
+
+// BalanceAmountLTE applies the LTE predicate on the "balance_amount" field.
+func BalanceAmountLTE(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldBalanceAmount, v))
+}
+
+// BalanceStatusEQ applies the EQ predicate on the "balance_status" field.
+func BalanceStatusEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldBalanceStatus, v))
+}
+
+// BalanceStatusNEQ applies the NEQ predicate on the "balance_status" field.
+func BalanceStatusNEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldBalanceStatus, v))
+}
+
+// BalanceStatusIn applies the In predicate on the "balance_status" field.
+func BalanceStatusIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldBalanceStatus, vs...))
+}
+
+// BalanceStatusNotIn applies the NotIn predicate on the "balance_status" field.
+func BalanceStatusNotIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldBalanceStatus, vs...))
+}
+
+// BalanceStatusGT applies the GT predicate on the "balance_status" field.
+func BalanceStatusGT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldBalanceStatus, v))
+}
+
+// BalanceStatusGTE applies the GTE predicate on the "balance_status" field.
+func BalanceStatusGTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldBalanceStatus, v))
+}
+
+// BalanceStatusLT applies the LT predicate on the "balance_status" field.
+func BalanceStatusLT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldBalanceStatus, v))
+}
+
+// BalanceStatusLTE applies the LTE predicate on the "balance_status" field.
+func BalanceStatusLTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldBalanceStatus, v))
+}
+
+// BalanceStatusContains applies the Contains predicate on the "balance_status" field.
+func BalanceStatusContains(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContains(FieldBalanceStatus, v))
+}
+
+// BalanceStatusHasPrefix applies the HasPrefix predicate on the "balance_status" field.
+func BalanceStatusHasPrefix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasPrefix(FieldBalanceStatus, v))
+}
+
+// BalanceStatusHasSuffix applies the HasSuffix predicate on the "balance_status" field.
+func BalanceStatusHasSuffix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasSuffix(FieldBalanceStatus, v))
+}
+
+// BalanceStatusEqualFold applies the EqualFold predicate on the "balance_status" field.
+func BalanceStatusEqualFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEqualFold(FieldBalanceStatus, v))
+}
+
+// BalanceStatusContainsFold applies the ContainsFold predicate on the "balance_status" field.
+func BalanceStatusContainsFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContainsFold(FieldBalanceStatus, v))
+}
+
+// WalletRecoveryDeadlineEQ applies the EQ predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineEQ(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldWalletRecoveryDeadline, v))
+}
+
+// WalletRecoveryDeadlineNEQ applies the NEQ predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineNEQ(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldWalletRecoveryDeadline, v))
+}
+
+// WalletRecoveryDeadlineIn applies the In predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineIn(vs ...time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldWalletRecoveryDeadline, vs...))
+}
+
+// WalletRecoveryDeadlineNotIn applies the NotIn predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineNotIn(vs ...time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldWalletRecoveryDeadline, vs...))
+}
+
+// WalletRecoveryDeadlineGT applies the GT predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineGT(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldWalletRecoveryDeadline, v))
+}
+
+// WalletRecoveryDeadlineGTE applies the GTE predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineGTE(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldWalletRecoveryDeadline, v))
+}
+
+// WalletRecoveryDeadlineLT applies the LT predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineLT(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldWalletRecoveryDeadline, v))
+}
+
+// WalletRecoveryDeadlineLTE applies the LTE predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineLTE(v time.Time) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldWalletRecoveryDeadline, v))
+}
+
+// WalletRecoveryDeadlineIsNil applies the IsNil predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineIsNil() predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIsNull(FieldWalletRecoveryDeadline))
+}
+
+// WalletRecoveryDeadlineNotNil applies the NotNil predicate on the "wallet_recovery_deadline" field.
+func WalletRecoveryDeadlineNotNil() predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotNull(FieldWalletRecoveryDeadline))
+}
+
+// SettledRefundAmountEQ applies the EQ predicate on the "settled_refund_amount" field.
+func SettledRefundAmountEQ(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldSettledRefundAmount, v))
+}
+
+// SettledRefundAmountNEQ applies the NEQ predicate on the "settled_refund_amount" field.
+func SettledRefundAmountNEQ(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldSettledRefundAmount, v))
+}
+
+// SettledRefundAmountIn applies the In predicate on the "settled_refund_amount" field.
+func SettledRefundAmountIn(vs ...float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldSettledRefundAmount, vs...))
+}
+
+// SettledRefundAmountNotIn applies the NotIn predicate on the "settled_refund_amount" field.
+func SettledRefundAmountNotIn(vs ...float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldSettledRefundAmount, vs...))
+}
+
+// SettledRefundAmountGT applies the GT predicate on the "settled_refund_amount" field.
+func SettledRefundAmountGT(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldSettledRefundAmount, v))
+}
+
+// SettledRefundAmountGTE applies the GTE predicate on the "settled_refund_amount" field.
+func SettledRefundAmountGTE(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldSettledRefundAmount, v))
+}
+
+// SettledRefundAmountLT applies the LT predicate on the "settled_refund_amount" field.
+func SettledRefundAmountLT(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldSettledRefundAmount, v))
+}
+
+// SettledRefundAmountLTE applies the LTE predicate on the "settled_refund_amount" field.
+func SettledRefundAmountLTE(v float64) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldSettledRefundAmount, v))
+}
+
 // RechargeCodeEQ applies the EQ predicate on the "recharge_code" field.
 func RechargeCodeEQ(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldEQ(FieldRechargeCode, v))
@@ -763,6 +988,71 @@ func OutTradeNoEqualFold(v string) predicate.PaymentOrder {
 // OutTradeNoContainsFold applies the ContainsFold predicate on the "out_trade_no" field.
 func OutTradeNoContainsFold(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldContainsFold(FieldOutTradeNo, v))
+}
+
+// ClientIdempotencyKeyEQ applies the EQ predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyNEQ applies the NEQ predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyNEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyIn applies the In predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldClientIdempotencyKey, vs...))
+}
+
+// ClientIdempotencyKeyNotIn applies the NotIn predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyNotIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldClientIdempotencyKey, vs...))
+}
+
+// ClientIdempotencyKeyGT applies the GT predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyGT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyGTE applies the GTE predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyGTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyLT applies the LT predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyLT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyLTE applies the LTE predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyLTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyContains applies the Contains predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyContains(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContains(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyHasPrefix applies the HasPrefix predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyHasPrefix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasPrefix(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyHasSuffix applies the HasSuffix predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyHasSuffix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasSuffix(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyEqualFold applies the EqualFold predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyEqualFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEqualFold(FieldClientIdempotencyKey, v))
+}
+
+// ClientIdempotencyKeyContainsFold applies the ContainsFold predicate on the "client_idempotency_key" field.
+func ClientIdempotencyKeyContainsFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContainsFold(FieldClientIdempotencyKey, v))
 }
 
 // PaymentTypeEQ applies the EQ predicate on the "payment_type" field.
@@ -1558,6 +1848,71 @@ func StatusEqualFold(v string) predicate.PaymentOrder {
 // StatusContainsFold applies the ContainsFold predicate on the "status" field.
 func StatusContainsFold(v string) predicate.PaymentOrder {
 	return predicate.PaymentOrder(sql.FieldContainsFold(FieldStatus, v))
+}
+
+// RefundAttemptIDEQ applies the EQ predicate on the "refund_attempt_id" field.
+func RefundAttemptIDEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEQ(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDNEQ applies the NEQ predicate on the "refund_attempt_id" field.
+func RefundAttemptIDNEQ(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNEQ(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDIn applies the In predicate on the "refund_attempt_id" field.
+func RefundAttemptIDIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldIn(FieldRefundAttemptID, vs...))
+}
+
+// RefundAttemptIDNotIn applies the NotIn predicate on the "refund_attempt_id" field.
+func RefundAttemptIDNotIn(vs ...string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldNotIn(FieldRefundAttemptID, vs...))
+}
+
+// RefundAttemptIDGT applies the GT predicate on the "refund_attempt_id" field.
+func RefundAttemptIDGT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGT(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDGTE applies the GTE predicate on the "refund_attempt_id" field.
+func RefundAttemptIDGTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldGTE(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDLT applies the LT predicate on the "refund_attempt_id" field.
+func RefundAttemptIDLT(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLT(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDLTE applies the LTE predicate on the "refund_attempt_id" field.
+func RefundAttemptIDLTE(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldLTE(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDContains applies the Contains predicate on the "refund_attempt_id" field.
+func RefundAttemptIDContains(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContains(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDHasPrefix applies the HasPrefix predicate on the "refund_attempt_id" field.
+func RefundAttemptIDHasPrefix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasPrefix(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDHasSuffix applies the HasSuffix predicate on the "refund_attempt_id" field.
+func RefundAttemptIDHasSuffix(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldHasSuffix(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDEqualFold applies the EqualFold predicate on the "refund_attempt_id" field.
+func RefundAttemptIDEqualFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldEqualFold(FieldRefundAttemptID, v))
+}
+
+// RefundAttemptIDContainsFold applies the ContainsFold predicate on the "refund_attempt_id" field.
+func RefundAttemptIDContainsFold(v string) predicate.PaymentOrder {
+	return predicate.PaymentOrder(sql.FieldContainsFold(FieldRefundAttemptID, v))
 }
 
 // RefundAmountEQ applies the EQ predicate on the "refund_amount" field.

@@ -205,7 +205,7 @@ func TestExecuteRefundUsesActualAvailableBalanceDeduction(t *testing.T) {
 	require.Equal(t, 25.0, plan.BalanceToDeduct)
 	require.Equal(t, 25.0, result.BalanceDeducted)
 	audit, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
 		Only(ctx)
 	require.NoError(t, err)
 	require.Contains(t, audit.Detail, `"balanceDeducted":25`)
@@ -303,7 +303,7 @@ func TestExecuteEasyPayRefundSuccessCode(t *testing.T) {
 			require.Equal(t, wantStatus, stored.Status)
 			failed, err := client.PaymentAuditLog.Query().Where(
 				paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)),
-				paymentauditlog.ActionEQ("REFUND_GATEWAY_FAILED"),
+				paymentauditlog.ActionEQ(refundGatewayFailureAction(stored.RefundAttemptID)),
 			).Exist(ctx)
 			require.NoError(t, err)
 			require.Equal(t, !tc.wantSuccess, failed)
@@ -485,13 +485,13 @@ func TestFinishRefundPendingMarksOrderPendingAndHoldsDeduction(t *testing.T) {
 		Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, pendingAudits)
-	detail, err := svc.latestRefundPendingDetail(ctx, order.ID)
+	detail, err := svc.latestRefundPendingDetail(ctx, reloaded)
 	require.NoError(t, err)
 	require.True(t, detail.DeductionHeld)
 	require.Equal(t, payment.DeductionTypeBalance, detail.DeductionType)
 	require.Equal(t, 40.0, detail.BalanceDeducted)
 	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
 		Count(ctx)
 	require.NoError(t, err)
 	require.Zero(t, successAudits)
@@ -553,7 +553,7 @@ func TestFinishRefundSuccessStatusesFinalize(t *testing.T) {
 			require.NotNil(t, reloaded.RefundAt)
 
 			successAudits, err := client.PaymentAuditLog.Query().
-				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
+				Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
 				Count(ctx)
 			require.NoError(t, err)
 			require.Equal(t, 1, successAudits)
@@ -606,7 +606,7 @@ func TestQueryAndFinalizeRefundFinalizesProviderStatuses(t *testing.T) {
 			if tc.status == payment.ProviderStatusSuccess {
 				require.Equal(t, tc.wantDeduct, result.BalanceDeducted)
 				audit, err := client.PaymentAuditLog.Query().
-					Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
+					Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
 					Only(ctx)
 				require.NoError(t, err)
 				require.Contains(t, audit.Detail, fmt.Sprintf(`"balanceDeducted":%v`, tc.wantDeduct))
@@ -665,7 +665,7 @@ func TestFinalizePendingRefundSuccessRejectsStaleCallerBeforeSecondDeduction(t *
 	require.Equal(t, 1, deductions)
 
 	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
 		Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, successAudits)
@@ -701,7 +701,7 @@ func TestFinalizePendingRefundSuccessRollsBackPostDeductionFailure(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, OrderStatusRefundPending, reloaded.Status)
 	successAudits, err := client.PaymentAuditLog.Query().
-		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionEQ("REFUND_SUCCESS")).
+		Where(paymentauditlog.OrderIDEQ(strconv.FormatInt(order.ID, 10)), paymentauditlog.ActionHasPrefix("REFUND_SUCCESS")).
 		Count(ctx)
 	require.NoError(t, err)
 	require.Zero(t, successAudits)
@@ -814,6 +814,42 @@ type refundQueryProviderTestDouble struct {
 	refundProviderTestDouble
 	refundResponse *payment.RefundResponse
 	lastQuery      payment.RefundQueryRequest
+}
+
+func TestSubscriptionWalletPendingRefundCreditsOnlyOnGatewayConfirmation(t *testing.T) {
+	ctx := context.Background()
+	client := newPaymentConfigServiceTestClient(t)
+	order := createPendingRefundOrderWithDetailForTest(t, ctx, client, "mixed-wallet", `{"refundID":"rf_mix","deductionHeld":true,"deductionType":"none"}`)
+	order, err := client.PaymentOrder.UpdateOneID(order.ID).
+		SetOrderType(payment.OrderTypeSubscription).SetAmount(20).SetBalanceAmount(15).
+		SetBalanceStatus(walletStatusCaptured).SetPayAmount(10).SetRefundAmount(17).Save(ctx)
+	require.NoError(t, err)
+	_, err = client.User.UpdateOneID(order.UserID).SetBalance(8).SetRechargedBalance(10).SetTotalRecharged(30).Save(ctx)
+	require.NoError(t, err)
+	fake := &refundQueryProviderTestDouble{
+		refundResponse: &payment.RefundResponse{Status: payment.ProviderStatusPending},
+	}
+	defer replacePaymentProviderFactoryForTest(t, fake)()
+	svc := &PaymentService{entClient: client, loadBalancer: &captureLoadBalancer{}}
+	result, err := svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.False(t, result.Success)
+	require.Equal(t, "4.00", fake.lastQuery.Amount)
+
+	before, err := client.User.Get(ctx, order.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 8.0, before.Balance)
+	fake.refundResponse.Status = payment.ProviderStatusSuccess
+	result, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.NoError(t, err)
+	require.True(t, result.Success)
+	after, err := client.User.Get(ctx, order.UserID)
+	require.NoError(t, err)
+	require.Equal(t, 23.0, after.Balance)
+	require.Equal(t, 23.0, after.RechargedBalance)
+	require.Equal(t, 30.0, after.TotalRecharged)
+	_, err = svc.QueryAndFinalizeRefund(ctx, order.ID)
+	require.Error(t, err)
 }
 
 func (p *refundQueryProviderTestDouble) QueryRefund(_ context.Context, req payment.RefundQueryRequest) (*payment.RefundResponse, error) {

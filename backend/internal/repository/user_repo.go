@@ -841,16 +841,36 @@ func (r *userRepository) filterUsersByAttributes(ctx context.Context, attrs map[
 
 func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount float64) error {
 	client := clientFromContext(ctx, r.client)
-	update := client.User.Update().Where(dbuser.IDEQ(id)).AddBalance(amount)
 	// Track cumulative recharge amount for percentage-based notifications
 	if amount > 0 {
-		update = update.AddTotalRecharged(amount)
+		ok, err := dbent.CreditWallet(ctx, client, id, amount, 0, true)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return service.ErrUserNotFound
+		}
+		return nil
 	}
-	n, err := update.Save(ctx)
+	n, err := client.User.Update().Where(dbuser.IDEQ(id)).AddBalance(amount).Save(ctx)
 	if err != nil {
 		return translatePersistenceError(err, service.ErrUserNotFound, nil)
 	}
 	if n == 0 {
+		return service.ErrUserNotFound
+	}
+	return nil
+}
+
+func (r *userRepository) CreditOnlineRecharge(ctx context.Context, id int64, amount, principal float64) error {
+	if principal < 0 || principal > amount {
+		return fmt.Errorf("invalid online recharge principal")
+	}
+	ok, err := dbent.CreditWallet(ctx, clientFromContext(ctx, r.client), id, amount, principal, true)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return service.ErrUserNotFound
 	}
 	return nil
@@ -949,13 +969,70 @@ func (r *userRepository) DeductAvailableBalance(ctx context.Context, id int64, a
 	return deducted, rows.Err()
 }
 
+// DeductAvailableBalanceForRechargeRefund removes refundable principal first.
+// When the admin keeps account credit, reserve only the affected principal.
+// Finalization returns that amount as ordinary credit after the cash refund.
+func (r *userRepository) DeductAvailableBalanceForRechargeRefund(ctx context.Context, id int64, amount, principal float64, deduct bool) (float64, float64, error) {
+	client := clientFromContext(ctx, r.client)
+	// The next statement must see wallet orders committed by the previous
+	// holder of this user row lock. A single statement can use an older
+	// snapshot of payment_orders while its FOR UPDATE waits on users.
+	if _, err := client.User.Query().Where(dbuser.IDEQ(id)).ForUpdate().Only(ctx); err != nil {
+		return 0, 0, translatePersistenceError(err, service.ErrUserNotFound, nil)
+	}
+	rows, err := client.QueryContext(ctx, `
+		WITH locked AS (
+			SELECT id, balance, LEAST(recharged_balance, GREATEST(balance, 0)) AS available,
+			       frozen_balance, frozen_recharged_balance
+			FROM users WHERE id = $1 AND deleted_at IS NULL
+			FOR UPDATE
+		), target AS (
+			SELECT id, available, LEAST(available, $2) AS principal,
+			       CASE WHEN $3 THEN LEAST($4, GREATEST(balance, 0))
+			            ELSE LEAST(available, $2) END AS amount
+			FROM locked
+			WHERE available >= $2 OR (
+			    frozen_balance = 0 AND frozen_recharged_balance = 0
+			    AND NOT EXISTS (
+			        SELECT 1 FROM payment_orders
+			        WHERE user_id = locked.id AND order_type = 'subscription'
+			            AND balance_status = 'CAPTURED' AND balance_amount > settled_refund_amount
+			    )
+			)
+		)
+		UPDATE users AS u
+		SET balance = u.balance - target.amount,
+		    recharged_balance = target.available - LEAST(target.amount, target.principal),
+		    updated_at = NOW()
+		FROM target WHERE u.id = target.id
+		RETURNING target.amount, LEAST(target.amount, target.principal)
+	`, id, principal, deduct, amount)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return 0, 0, err
+		}
+		return 0, 0, service.ErrRechargeRefundWalletHeld
+	}
+	var deducted, principalDeducted float64
+	if err := rows.Scan(&deducted, &principalDeducted); err != nil {
+		return 0, 0, err
+	}
+	return deducted, principalDeducted, rows.Err()
+}
+
 // AdjustBalance 原子地把 delta 累加到余额上，结果为负时整条语句不生效。
 // 相比"读余额 → 算新值 → 整行写回"，这里把读与写压进同一条 UPDATE，
 // 并发的计费扣款不会被旧快照覆盖。
 func (r *userRepository) AdjustBalance(ctx context.Context, id int64, delta float64) (service.BalanceChange, error) {
 	const updateSQL = `
 		UPDATE users
-		SET balance = balance + $1, updated_at = NOW()
+		SET balance = balance + $1,
+		    recharged_balance = LEAST(recharged_balance, GREATEST(balance, 0)),
+		    updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL AND balance + $1 >= 0
 		RETURNING balance - $1, balance
 	`
@@ -987,8 +1064,10 @@ func (r *userRepository) SetBalance(ctx context.Context, id int64, value float64
 	}
 	const updateSQL = `
 		UPDATE users AS u
-		SET balance = $1, updated_at = NOW()
-		FROM (SELECT id, balance FROM users WHERE id = $2 AND deleted_at IS NULL) AS prev
+		SET balance = $1,
+		    recharged_balance = LEAST(u.recharged_balance, GREATEST(u.balance, 0), $1),
+		    updated_at = NOW()
+		FROM (SELECT id, balance FROM users WHERE id = $2 AND deleted_at IS NULL FOR UPDATE) AS prev
 		WHERE u.id = prev.id AND u.deleted_at IS NULL
 		RETURNING prev.balance, u.balance
 	`

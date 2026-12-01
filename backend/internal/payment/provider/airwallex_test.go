@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -293,6 +294,20 @@ func TestAirwallexVerifyNotificationRequiresValidSignatureAndCurrency(t *testing
 	require.ErrorContains(t, err, "invalid signature")
 }
 
+func TestAirwallexRefundWebhookNamesDoNotEnterPaymentFulfillment(t *testing.T) {
+	prov, err := NewAirwallex("1", map[string]string{
+		"clientId": "cid", "apiKey": "key", "webhookSecret": "whsec", "apiBase": airwallexDemoAPIBase,
+	})
+	require.NoError(t, err)
+	for _, name := range []string{"refund.succeeded", "refund.settled"} {
+		raw := fmt.Sprintf(`{"id":"evt_refund","name":%q,"data":{"object":{"id":"rfd_fixture","payment_intent_id":"int_fixture","amount":0.251,"currency":"KWD"}}}`, name)
+		headers := signedAirwallexHeaders(raw, strconv.FormatInt(time.Now().UnixMilli(), 10), "whsec")
+		notice, err := prov.VerifyNotification(context.Background(), raw, headers)
+		require.NoError(t, err)
+		require.Nil(t, notice)
+	}
+}
+
 func TestVerifyAirwallexWebhookSignatureRejectsReplay(t *testing.T) {
 	t.Parallel()
 
@@ -348,5 +363,20 @@ func signedAirwallexHeaders(rawBody, timestamp, secret string) map[string]string
 	return map[string]string{
 		"x-timestamp": timestamp,
 		"x-signature": hex.EncodeToString(mac.Sum(nil)),
+	}
+}
+
+func TestAirwallexRefundStatusAcrossAPIVersions(t *testing.T) {
+	for status, expected := range map[string]string{
+		"SUCCEEDED":    payment.ProviderStatusSuccess,
+		"SETTLED":      payment.ProviderStatusSuccess,
+		"RECEIVED":     payment.ProviderStatusPending,
+		"ACCEPTED":     payment.ProviderStatusPending,
+		"UNRECOGNIZED": payment.ProviderStatusPending,
+		"FAILED":       payment.ProviderStatusFailed,
+	} {
+		if got := airwallexRefundProviderStatus(status); got != expected {
+			t.Errorf("status %s = %s, want %s", status, got, expected)
+		}
 	}
 }

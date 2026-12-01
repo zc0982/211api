@@ -10,7 +10,6 @@ import (
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
-	"github.com/Wei-Shaw/sub2api/ent/user"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/lib/pq"
 )
@@ -286,15 +285,11 @@ FROM cleared`, userID)
 			return service.ErrAffiliateQuotaEmpty
 		}
 
-		affected, err := txClient.User.Update().
-			Where(user.IDEQ(userID)).
-			AddBalance(transferred).
-			AddTotalRecharged(transferred).
-			Save(txCtx)
+		credited, err := dbent.CreditWallet(txCtx, txClient, userID, transferred, 0, true)
 		if err != nil {
 			return fmt.Errorf("credit user balance by affiliate quota: %w", err)
 		}
-		if affected == 0 {
+		if !credited {
 			return service.ErrUserNotFound
 		}
 

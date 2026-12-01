@@ -12,6 +12,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 )
 
 // --- Dashboard & Analytics ---
@@ -30,6 +31,7 @@ func (s *PaymentService) GetDashboardStats(ctx context.Context, days int) (*Dash
 		Where(
 			paymentorder.StatusIn(paidStatuses...),
 			paymentorder.PaidAtGTE(since),
+			paymentorder.PayAmountGT(0),
 		).
 		All(ctx)
 	if err != nil {
@@ -71,7 +73,7 @@ func computeBasicStats(st *DashboardStats, orders []*dbent.PaymentOrder, todaySt
 	st.TotalCount = len(orders)
 	st.TodayCount = todayCount
 	for currency, totalAmount := range st.TotalAmount {
-		st.AvgAmount[currency] = roundAmount(totalAmount / float64(currencyCounts[currency]))
+		st.AvgAmount[currency] = roundGatewayAmount(totalAmount/float64(currencyCounts[currency]), currency)
 	}
 	roundCurrencyAmounts(st.TotalAmount)
 	roundCurrencyAmounts(st.TodayAmount)
@@ -147,7 +149,7 @@ func buildTopUsers(orders []*dbent.PaymentOrder) TopUsersByCurrency {
 	for currency, users := range userMap {
 		userList := make([]*TopUserStat, 0, len(users))
 		for _, us := range users {
-			us.Amount = roundAmount(us.Amount)
+			us.Amount = roundGatewayAmount(us.Amount, currency)
 			userList = append(userList, us)
 		}
 		sort.Slice(userList, func(i, j int) bool {
@@ -167,8 +169,13 @@ func buildTopUsers(orders []*dbent.PaymentOrder) TopUsersByCurrency {
 
 func roundCurrencyAmounts(amounts CurrencyAmounts) {
 	for currency, amount := range amounts {
-		amounts[currency] = roundAmount(amount)
+		amounts[currency] = roundGatewayAmount(amount, currency)
 	}
+}
+
+func roundGatewayAmount(amount float64, currency string) float64 {
+	scale := math.Pow10(payment.CurrencyMaxFractionDigits(currency))
+	return math.Round(amount*scale) / scale
 }
 
 func roundAmount(amount float64) float64 {

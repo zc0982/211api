@@ -2,10 +2,13 @@ package admin
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -126,6 +129,10 @@ type AdminPaymentOrderResult struct {
 	PayAmount           float64    `json:"pay_amount"`
 	FeeRate             float64    `json:"fee_rate"`
 	BonusAmount         float64    `json:"bonus_amount"`
+	BalanceAmount       float64    `json:"balance_amount"`
+	BalanceStatus       string     `json:"balance_status"`
+	RefundAttemptID     string     `json:"refund_attempt_id,omitempty"`
+	SettledRefundAmount float64    `json:"settled_refund_amount,omitempty"`
 	Currency            string     `json:"currency"`
 	RechargeCode        string     `json:"recharge_code,omitempty"`
 	OutTradeNo          string     `json:"out_trade_no"`
@@ -184,6 +191,10 @@ func sanitizeAdminPaymentOrderForResponse(order *dbent.PaymentOrder) *AdminPayme
 		PayAmount:           order.PayAmount,
 		FeeRate:             order.FeeRate,
 		BonusAmount:         order.BonusAmount,
+		BalanceAmount:       order.BalanceAmount,
+		BalanceStatus:       order.BalanceStatus,
+		SettledRefundAmount: order.SettledRefundAmount,
+		RefundAttemptID:     order.RefundAttemptID,
 		Currency:            service.PaymentOrderCurrency(order),
 		RechargeCode:        order.RechargeCode,
 		OutTradeNo:          order.OutTradeNo,
@@ -273,6 +284,104 @@ func (h *PaymentHandler) QueryAndFinalizeRefund(c *gin.Context) {
 		return
 	}
 	response.Success(c, result)
+}
+
+func (h *PaymentHandler) GetRefundReconciliation(c *gin.Context) {
+	if _, ok := requireRefundReconciliationAdmin(c); !ok {
+		return
+	}
+	orderID, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	details, err := h.paymentService.GetManualRefundDetails(c.Request.Context(), orderID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, details)
+}
+
+func (h *PaymentHandler) ResolveRefundReconciliation(c *gin.Context) {
+	actor, ok := requireRefundReconciliationAdmin(c)
+	if !ok {
+		return
+	}
+	orderID, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req service.ManualRefundRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid refund reconciliation request")
+		return
+	}
+	if err := h.paymentService.ResolveManualRefund(c.Request.Context(), orderID, actor, req); err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"outcome": req.Outcome})
+}
+
+// AdminForceReleaseWalletHoldRequest is the request body for force-releasing a frozen wallet hold.
+type AdminForceReleaseWalletHoldRequest struct {
+	Reason   string `json:"reason"`
+	Evidence string `json:"evidence"`
+}
+
+// ForceReleaseWalletHold lets a JWT-authenticated administrator release a frozen
+// recharged-balance hold on a pending mixed order with an audit reason/evidence.
+// POST /api/v1/admin/payment/orders/:id/wallet-hold/release
+func (h *PaymentHandler) ForceReleaseWalletHold(c *gin.Context) {
+	actor, ok := requireWalletHoldReleaseAdmin(c)
+	if !ok {
+		return
+	}
+	orderID, ok := parseIDParam(c, "id")
+	if !ok {
+		return
+	}
+	var req AdminForceReleaseWalletHoldRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "Invalid wallet hold release request")
+		return
+	}
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(req.Evidence)
+	}
+	msg, err := h.paymentService.AdminForceReleaseWalletHold(c.Request.Context(), orderID, actor, reason)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, gin.H{"message": msg})
+}
+
+func requireRefundReconciliationAdmin(c *gin.Context) (int64, bool) {
+	return requirePaymentAdminJWT(c, "REFUND_RECONCILIATION_LOGIN_REQUIRED", "sign in as an administrator to reconcile a refund")
+}
+
+func requireWalletHoldReleaseAdmin(c *gin.Context) (int64, bool) {
+	return requirePaymentAdminJWT(c, "WALLET_HOLD_RELEASE_LOGIN_REQUIRED", "sign in as an administrator to force-release a frozen wallet hold")
+}
+
+func requirePaymentAdminJWT(c *gin.Context, reason, message string) (int64, bool) {
+	actor, ok := middleware.GetAuthSubjectFromContext(c)
+	if !ok || actor.UserID <= 0 {
+		response.Unauthorized(c, "authentication required")
+		return 0, false
+	}
+	role, _ := middleware.GetUserRoleFromContext(c)
+	if role != service.RoleAdmin {
+		response.Forbidden(c, "administrator role required")
+		return 0, false
+	}
+	if c.GetString("auth_method") != service.AuditAuthMethodJWT {
+		response.ErrorFrom(c, infraerrors.Forbidden(reason, message))
+		return 0, false
+	}
+	return actor.UserID, true
 }
 
 // --- Subscription Plans ---

@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strconv"
 	"strings"
@@ -95,9 +97,18 @@ func (h *PaymentHandler) GetPlans(c *gin.Context) {
 // GET /api/v1/payment/checkout-info
 func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	ctx := c.Request.Context()
+	subject, ok := requireAuth(c)
+	if !ok {
+		return
+	}
+	total, deductible, err := h.paymentService.CheckoutWallet(ctx, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
 
 	// Fetch limits (methods + global range)
-	limitsResp, err := h.configService.GetAvailableMethodLimits(ctx)
+	limitsResp, err := h.paymentService.CheckoutMethodLimits(ctx, isWeChatBrowser(c))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
@@ -141,6 +152,9 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 	}
 
 	response.Success(c, checkoutInfoResponse{
+		PaymentEnabled:                cfg.Enabled,
+		DeductibleBalance:             deductible,
+		TotalBalance:                  total,
 		Methods:                       limitsResp.Methods,
 		GlobalMin:                     limitsResp.GlobalMin,
 		GlobalMax:                     limitsResp.GlobalMax,
@@ -161,6 +175,9 @@ func (h *PaymentHandler) GetCheckoutInfo(c *gin.Context) {
 }
 
 type checkoutInfoResponse struct {
+	PaymentEnabled                bool                            `json:"payment_enabled"`
+	DeductibleBalance             float64                         `json:"deductible_balance"`
+	TotalBalance                  float64                         `json:"total_balance"`
 	Methods                       map[string]service.MethodLimits `json:"methods"`
 	GlobalMin                     float64                         `json:"global_min"`
 	GlobalMax                     float64                         `json:"global_max"`
@@ -234,14 +251,17 @@ func (h *PaymentHandler) GetLimits(c *gin.Context) {
 
 // CreateOrderRequest is the request body for creating a payment order.
 type CreateOrderRequest struct {
-	Amount            float64 `json:"amount"`
-	PaymentType       string  `json:"payment_type" binding:"required"`
-	OpenID            string  `json:"openid"`
-	WechatResumeToken string  `json:"wechat_resume_token"`
-	ReturnURL         string  `json:"return_url"`
-	PaymentSource     string  `json:"payment_source"`
-	OrderType         string  `json:"order_type"`
-	PlanID            int64   `json:"plan_id"`
+	Amount            float64                            `json:"amount"`
+	PaymentType       string                             `json:"payment_type" binding:"required"`
+	OpenID            string                             `json:"openid"`
+	WechatResumeToken string                             `json:"wechat_resume_token"`
+	ReturnURL         string                             `json:"return_url"`
+	PaymentSource     string                             `json:"payment_source"`
+	OrderType         string                             `json:"order_type"`
+	PlanID            int64                              `json:"plan_id"`
+	UseBalance        bool                               `json:"use_balance"`
+	ExpectedQuote     *service.SubscriptionCheckoutQuote `json:"expected_quote,omitempty"`
+	IdempotencyKey    string                             `json:"idempotency_key,omitempty"`
 	// IsMobile lets the frontend declare its mobile status directly. When
 	// nil we fall back to User-Agent heuristics (which miss iPadOS / some
 	// embedded browsers that strip the "Mobile" keyword).
@@ -261,8 +281,9 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
-	if strings.TrimSpace(req.WechatResumeToken) != "" {
-		claims, err := h.paymentService.ParseWeChatPaymentResumeToken(req.WechatResumeToken)
+	var resumeKey, wechatOpenIDAppID string
+	if token := strings.TrimSpace(req.WechatResumeToken); token != "" {
+		claims, err := h.paymentService.ParseWeChatPaymentResumeToken(token)
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return
@@ -271,27 +292,45 @@ func (h *PaymentHandler) CreateOrder(c *gin.Context) {
 			response.ErrorFrom(c, err)
 			return
 		}
+		wechatOpenIDAppID = strings.TrimSpace(claims.AppID)
+		if wechatOpenIDAppID == "" {
+			response.ErrorFrom(c, infraerrors.Conflict("WECHAT_CHECKOUT_CONTEXT_CHANGED", "reauthorize checkout to bind the WeChat account"))
+			return
+		}
+		if req.OrderType == payment.OrderTypeSubscription {
+			digest := sha256.Sum256([]byte(strconv.FormatInt(subject.UserID, 10) + ":" + token))
+			resumeKey = hex.EncodeToString(digest[:13])
+		}
 	}
 
 	mobile := isMobile(c)
 	if req.IsMobile != nil {
 		mobile = *req.IsMobile
 	}
+	idempotencyKey := strings.TrimSpace(req.IdempotencyKey)
+	if idempotencyKey == "" {
+		idempotencyKey = strings.TrimSpace(c.GetHeader("Idempotency-Key"))
+	}
 	result, err := h.paymentService.CreateOrder(c.Request.Context(), service.CreateOrderRequest{
-		UserID:          subject.UserID,
-		Amount:          req.Amount,
-		PaymentType:     req.PaymentType,
-		OpenID:          req.OpenID,
-		ClientIP:        c.ClientIP(),
-		IsMobile:        mobile,
-		IsWeChatBrowser: isWeChatBrowser(c),
-		SrcHost:         c.Request.Host,
-		SrcURL:          c.Request.Referer(),
-		ReturnURL:       req.ReturnURL,
-		PaymentSource:   req.PaymentSource,
-		OrderType:       req.OrderType,
-		PlanID:          req.PlanID,
-		Locale:          c.GetHeader("Accept-Language"),
+		UserID:            subject.UserID,
+		Amount:            req.Amount,
+		PaymentType:       req.PaymentType,
+		OpenID:            req.OpenID,
+		ClientIP:          c.ClientIP(),
+		IsMobile:          mobile,
+		IsWeChatBrowser:   isWeChatBrowser(c),
+		SrcHost:           c.Request.Host,
+		SrcURL:            c.Request.Referer(),
+		ReturnURL:         req.ReturnURL,
+		PaymentSource:     req.PaymentSource,
+		OrderType:         req.OrderType,
+		PlanID:            req.PlanID,
+		UseBalance:        req.UseBalance,
+		ExpectedQuote:     req.ExpectedQuote,
+		IdempotencyKey:    idempotencyKey,
+		WechatResumeKey:   resumeKey,
+		WechatOpenIDAppID: wechatOpenIDAppID,
+		Locale:            c.GetHeader("Accept-Language"),
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -321,6 +360,7 @@ func applyWeChatPaymentResumeClaims(req *CreateOrderRequest, claims *service.WeC
 	}
 	req.PaymentType = paymentType
 	req.OpenID = openid
+	req.UseBalance = claims.UseBalance
 
 	if strings.TrimSpace(claims.Amount) != "" {
 		amount, err := strconv.ParseFloat(strings.TrimSpace(claims.Amount), 64)
@@ -489,6 +529,9 @@ type PublicOrderResult struct {
 	PayAmount           float64    `json:"pay_amount"`
 	FeeRate             float64    `json:"fee_rate"`
 	BonusAmount         float64    `json:"bonus_amount"`
+	BalanceAmount       float64    `json:"balance_amount"`
+	BalanceStatus       string     `json:"balance_status"`
+	SettledRefundAmount float64    `json:"settled_refund_amount,omitempty"`
 	Currency            string     `json:"currency"`
 	PaymentType         string     `json:"payment_type"`
 	OrderType           string     `json:"order_type"`
@@ -525,6 +568,9 @@ func buildPublicOrderResult(order *dbent.PaymentOrder) PublicOrderResult {
 		PayAmount:           order.PayAmount,
 		FeeRate:             order.FeeRate,
 		BonusAmount:         order.BonusAmount,
+		BalanceAmount:       order.BalanceAmount,
+		BalanceStatus:       order.BalanceStatus,
+		SettledRefundAmount: order.SettledRefundAmount,
 		Currency:            service.PaymentOrderCurrency(order),
 		PaymentType:         order.PaymentType,
 		OrderType:           order.OrderType,
@@ -634,6 +680,9 @@ type PaymentOrderResult struct {
 	PayAmount           float64    `json:"pay_amount"`
 	FeeRate             float64    `json:"fee_rate"`
 	BonusAmount         float64    `json:"bonus_amount"`
+	BalanceAmount       float64    `json:"balance_amount"`
+	BalanceStatus       string     `json:"balance_status"`
+	SettledRefundAmount float64    `json:"settled_refund_amount,omitempty"`
 	Currency            string     `json:"currency"`
 	PaymentType         string     `json:"payment_type"`
 	OutTradeNo          string     `json:"out_trade_no"`
@@ -673,6 +722,9 @@ func sanitizePaymentOrderForResponse(order *dbent.PaymentOrder) *PaymentOrderRes
 		PayAmount:           order.PayAmount,
 		FeeRate:             order.FeeRate,
 		BonusAmount:         order.BonusAmount,
+		BalanceAmount:       order.BalanceAmount,
+		BalanceStatus:       order.BalanceStatus,
+		SettledRefundAmount: order.SettledRefundAmount,
 		Currency:            service.PaymentOrderCurrency(order),
 		PaymentType:         order.PaymentType,
 		OutTradeNo:          order.OutTradeNo,

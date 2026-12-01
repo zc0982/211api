@@ -39,7 +39,7 @@
         </div>
         <div class="mt-1 flex justify-between text-sm">
           <span class="text-gray-500 dark:text-gray-400">{{ t('payment.orders.payAmount') }}</span>
-          <span class="font-medium text-gray-900 dark:text-white">{{ paymentAmountSymbol }}{{ order?.pay_amount?.toFixed(2) }}</span>
+          <span class="font-medium text-gray-900 dark:text-white">{{ formatOrderPaymentAmount(order?.pay_amount ?? 0, order?.currency) }}</span>
         </div>
         <div v-if="actuallyRefunded > 0" class="mt-1 flex justify-between text-sm">
           <span class="text-gray-500 dark:text-gray-400">{{ t('payment.admin.alreadyRefunded') }}</span>
@@ -169,7 +169,7 @@ import { useI18n } from 'vue-i18n'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import type { PaymentOrder } from '@/types/payment'
 import { formatOrderDateTime } from '@/components/payment/orderUtils'
-import { currencySymbol } from '@/components/payment/currency'
+import { currencySymbol, formatOrderPaymentAmount } from '@/components/payment/currency'
 
 const { t } = useI18n()
 
@@ -189,7 +189,6 @@ const emit = defineEmits<{
 
 const creditedAmountSymbol = currencySymbol('USD')
 
-const paymentAmountSymbol = computed(() => currencySymbol(props.order?.currency))
 
 const form = reactive({
   amount: 0,
@@ -202,6 +201,8 @@ const form = reactive({
 // Only PARTIALLY_REFUNDED / REFUNDED have real refund amounts.
 const actuallyRefunded = computed(() => {
   if (!props.order) return 0
+  if (props.order.settled_refund_amount !== undefined) return props.order.settled_refund_amount
+  if ((props.order.balance_amount ?? 0) > 0) return 0
   const s = props.order.status
   if (s === 'PARTIALLY_REFUNDED' || s === 'REFUNDED') return props.order.refund_amount || 0
   return 0
@@ -209,7 +210,10 @@ const actuallyRefunded = computed(() => {
 
 const maxRefundable = computed(() => {
   if (!props.order) return 0
-  return props.order.amount - actuallyRefunded.value
+  const order = props.order
+  const unpaidWallet = order.balance_status === 'RELEASED' || order.balance_status === 'FROZEN'
+  const total = order.amount - (unpaidWallet ? order.balance_amount ?? 0 : 0)
+  return Math.round((total - actuallyRefunded.value) * 100) / 100
 })
 
 const balanceInsufficient = computed(() => {

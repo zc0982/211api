@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/shopspring/decimal"
+
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
 	"github.com/Wei-Shaw/sub2api/ent/paymentproviderinstance"
@@ -49,6 +51,8 @@ type contextKey string
 
 const wxpayJSAPIAppIDContextKey contextKey = "payment.wxpay.jsapi_app_id"
 
+const subscriptionQuoteContextKey contextKey = "payment.subscription.quote"
+
 // NewDefaultLoadBalancer creates a new load balancer.
 func NewDefaultLoadBalancer(db *dbent.Client, encryptionKey []byte) *DefaultLoadBalancer {
 	return &DefaultLoadBalancer{db: db, encryptionKey: encryptionKey}
@@ -70,20 +74,56 @@ func wxpayJSAPIAppIDFromContext(ctx context.Context) string {
 	return strings.TrimSpace(appID)
 }
 
+func WxpayJSAPIConfigMatchesContext(ctx context.Context, config map[string]string) bool {
+	expected := wxpayJSAPIAppIDFromContext(ctx)
+	return expected == "" || resolveWxpayJSAPIAppID(config) == expected
+}
+
+// SubscriptionChannelQuote carries the amount that was checked against this
+// instance's limits. The caller must use it unchanged for order creation.
+type SubscriptionChannelQuote struct {
+	WalletAmount  float64
+	GatewayAmount float64
+	GatewayText   string
+}
+
+type SubscriptionQuoteFunc func(*InstanceSelection, float64) (SubscriptionChannelQuote, error)
+
+func WithSubscriptionQuote(ctx context.Context, quote SubscriptionQuoteFunc) context.Context {
+	return context.WithValue(ctx, subscriptionQuoteContextKey, quote)
+}
+
+// ChannelAvailability exposes only the information needed to preview a quote.
+type ChannelAvailability struct {
+	SingleMin      float64  `json:"single_min"`
+	SingleMax      float64  `json:"single_max"`
+	DailyRemaining *float64 `json:"daily_remaining,omitempty"`
+}
+
+func ProviderChannelAvailability(inst *dbent.PaymentProviderInstance, method PaymentType, usage float64) ChannelAvailability {
+	configured := getInstanceChannelLimits(inst, method)
+	limit := ChannelAvailability{SingleMin: configured.SingleMin, SingleMax: configured.SingleMax}
+	if configured.DailyLimit > 0 {
+		remaining := decimal.Max(decimal.Zero, decimal.NewFromFloat(configured.DailyLimit).Sub(decimal.NewFromFloat(usage))).InexactFloat64()
+		limit.DailyRemaining = &remaining
+	}
+	return limit
+}
+
+func (l ChannelAvailability) Allows(amount float64) bool {
+	return amount > 0 && amount >= l.SingleMin &&
+		(l.SingleMax <= 0 || amount <= l.SingleMax) &&
+		(l.DailyRemaining == nil || amount <= *l.DailyRemaining)
+}
+
 // instanceCandidate pairs an instance with its pre-fetched daily usage.
 type instanceCandidate struct {
 	inst      *dbent.PaymentProviderInstance
 	dailyUsed float64 // includes PENDING orders
 }
 
-// SelectInstance picks an enabled instance for the given provider key and payment type.
-//
-// Flow:
-//  1. Query all enabled instances for providerKey, filter by supported paymentType
-//  2. Batch-query daily usage (PENDING + PAID + COMPLETED + RECHARGING) for all candidates
-//  3. Filter out instances where: single-min/max violated OR daily remaining < orderAmount
-//  4. Pick from survivors using the configured strategy (round-robin / least-amount)
-//  5. If all filtered out, fall back to full list (let the provider itself reject)
+// SelectInstance picks an enabled instance with enough shared capacity.
+// Subscription quotes may differ by instance, while recharge amounts are fixed.
 func (lb *DefaultLoadBalancer) SelectInstance(
 	ctx context.Context,
 	providerKey string,
@@ -91,27 +131,61 @@ func (lb *DefaultLoadBalancer) SelectInstance(
 	strategy Strategy,
 	orderAmount float64,
 ) (*InstanceSelection, error) {
-	// Step 1: query enabled instances matching payment type.
 	instances, err := lb.queryEnabledInstances(ctx, providerKey, paymentType)
+	if err != nil || len(instances) == 0 {
+		return nil, err
+	}
+	usage, err := GetProviderInstanceDailyUsage(ctx, lb.db, instances)
 	if err != nil {
 		return nil, err
 	}
-
-	// Step 2: batch-fetch daily usage for all candidates.
-	candidates := lb.attachDailyUsage(ctx, instances)
-
-	// Step 3: filter by limits.
+	if quote, ok := ctx.Value(subscriptionQuoteContextKey).(SubscriptionQuoteFunc); ok {
+		return lb.selectSubscriptionInstance(instances, paymentType, strategy, usage, quote)
+	}
+	candidates := make([]instanceCandidate, 0, len(instances))
+	for _, inst := range instances {
+		candidates = append(candidates, instanceCandidate{inst: inst, dailyUsed: usage[fmt.Sprint(inst.ID)]})
+	}
 	available := filterByLimits(candidates, paymentType, orderAmount)
 	if len(available) == 0 {
-		slog.Warn("all instances exceeded limits, using full candidate list",
-			"provider", providerKey, "payment_type", paymentType,
-			"order_amount", orderAmount, "count", len(candidates))
-		available = candidates
+		return nil, nil
 	}
-
-	// Step 4: pick by strategy.
 	selected := lb.pickByStrategy(available, strategy)
 	return lb.buildSelection(selected.inst)
+}
+
+func (lb *DefaultLoadBalancer) selectSubscriptionInstance(instances []*dbent.PaymentProviderInstance, method PaymentType, strategy Strategy, usage map[string]float64, quote SubscriptionQuoteFunc) (*InstanceSelection, error) {
+	var available []instanceCandidate
+	selections := make(map[int64]*InstanceSelection)
+	var biggestDeduction float64
+	var quoteErr error
+	for _, inst := range instances {
+		selection, err := lb.buildSelection(inst)
+		if err != nil {
+			continue
+		}
+		used := usage[selection.InstanceID]
+		limits := ProviderChannelAvailability(inst, method, used)
+		amounts, err := quote(selection, limits.SingleMin)
+		if err != nil {
+			quoteErr = err
+			continue
+		}
+		if !limits.Allows(amounts.GatewayAmount) || amounts.WalletAmount < biggestDeduction {
+			continue
+		}
+		if amounts.WalletAmount > biggestDeduction {
+			biggestDeduction = amounts.WalletAmount
+			available = available[:0]
+		}
+		selection.SubscriptionQuote = &amounts
+		selections[inst.ID] = selection
+		available = append(available, instanceCandidate{inst: inst, dailyUsed: used})
+	}
+	if len(available) == 0 {
+		return nil, quoteErr
+	}
+	return selections[lb.pickByStrategy(available, strategy).inst.ID], nil
 }
 
 // queryEnabledInstances returns enabled instances that support paymentType.
@@ -151,25 +225,22 @@ func (lb *DefaultLoadBalancer) queryEnabledInstances(
 					slog.Warn("skip wxpay instance with unreadable config during jsapi filtering", "instance_id", inst.ID, "error", cfgErr)
 					continue
 				}
-				if resolveWxpayJSAPIAppID(config) != expectedWxpayJSAPIAppID {
+				if !WxpayJSAPIConfigMatchesContext(ctx, config) {
 					continue
 				}
 			}
 			matched = append(matched, inst)
 		}
 	}
-	if len(matched) == 0 {
-		return nil, fmt.Errorf("no enabled instance for payment type %s", paymentType)
-	}
 	return matched, nil
 }
 
-// attachDailyUsage queries daily usage for each instance in a single pass.
+// GetProviderInstanceDailyUsage queries daily usage for each instance in a single pass.
 // Usage includes PENDING orders to avoid over-committing capacity.
-func (lb *DefaultLoadBalancer) attachDailyUsage(
-	ctx context.Context,
-	instances []*dbent.PaymentProviderInstance,
-) []instanceCandidate {
+func GetProviderInstanceDailyUsage(ctx context.Context, db *dbent.Client, instances []*dbent.PaymentProviderInstance) (map[string]float64, error) {
+	if len(instances) == 0 {
+		return nil, nil
+	}
 	todayStart := startOfDay(time.Now())
 
 	// Collect instance IDs.
@@ -184,12 +255,12 @@ func (lb *DefaultLoadBalancer) attachDailyUsage(
 		Sum        float64 `json:"sum"`
 	}
 	var rows []row
-	err := lb.db.PaymentOrder.Query().
+	err := db.PaymentOrder.Query().
 		Where(
 			paymentorder.ProviderInstanceIDIn(ids...),
-			paymentorder.StatusIn(
-				OrderStatusPending, OrderStatusPaid,
-				OrderStatusCompleted, OrderStatusRecharging,
+			paymentorder.Or(
+				paymentorder.StatusIn(OrderStatusPending, OrderStatusPaid, OrderStatusCompleted, OrderStatusRecharging),
+				paymentorder.PaidAtNotNil(),
 			),
 			paymentorder.CreatedAtGTE(todayStart),
 		).
@@ -197,7 +268,7 @@ func (lb *DefaultLoadBalancer) attachDailyUsage(
 		Aggregate(dbent.Sum(paymentorder.FieldPayAmount)).
 		Scan(ctx, &rows)
 	if err != nil {
-		slog.Warn("batch daily usage query failed, treating all as zero", "error", err)
+		return nil, fmt.Errorf("query daily provider usage: %w", err)
 	}
 
 	usageMap := make(map[string]float64, len(rows))
@@ -205,14 +276,7 @@ func (lb *DefaultLoadBalancer) attachDailyUsage(
 		usageMap[r.InstanceID] = r.Sum
 	}
 
-	candidates := make([]instanceCandidate, len(instances))
-	for i, inst := range instances {
-		candidates[i] = instanceCandidate{
-			inst:      inst,
-			dailyUsed: usageMap[fmt.Sprintf("%d", inst.ID)],
-		}
-	}
-	return candidates
+	return usageMap, nil
 }
 
 // filterByLimits removes instances that cannot accommodate the order:
@@ -221,26 +285,9 @@ func (lb *DefaultLoadBalancer) attachDailyUsage(
 func filterByLimits(candidates []instanceCandidate, paymentType PaymentType, orderAmount float64) []instanceCandidate {
 	var result []instanceCandidate
 	for _, c := range candidates {
-		cl := getInstanceChannelLimits(c.inst, paymentType)
-
-		if cl.SingleMin > 0 && orderAmount < cl.SingleMin {
-			slog.Info("order below instance single min, skipping",
-				"instance_id", c.inst.ID, "order", orderAmount, "min", cl.SingleMin)
-			continue
+		if ProviderChannelAvailability(c.inst, paymentType, c.dailyUsed).Allows(orderAmount) {
+			result = append(result, c)
 		}
-		if cl.SingleMax > 0 && orderAmount > cl.SingleMax {
-			slog.Info("order above instance single max, skipping",
-				"instance_id", c.inst.ID, "order", orderAmount, "max", cl.SingleMax)
-			continue
-		}
-		if cl.DailyLimit > 0 && c.dailyUsed+orderAmount > cl.DailyLimit {
-			slog.Info("instance daily remaining insufficient, skipping",
-				"instance_id", c.inst.ID, "used", c.dailyUsed,
-				"order", orderAmount, "limit", cl.DailyLimit)
-			continue
-		}
-
-		result = append(result, c)
 	}
 	return result
 }
@@ -281,7 +328,7 @@ func (lb *DefaultLoadBalancer) pickByStrategy(candidates []instanceCandidate, st
 }
 
 // pickLeastAmount selects the instance with the lowest daily usage.
-// No extra DB queries — usage was pre-fetched in attachDailyUsage.
+// No extra DB queries — usage was pre-fetched with the candidates.
 func pickLeastAmount(candidates []instanceCandidate) instanceCandidate {
 	best := candidates[0]
 	for _, c := range candidates[1:] {
@@ -306,11 +353,12 @@ func (lb *DefaultLoadBalancer) buildSelection(selected *dbent.PaymentProviderIns
 	}
 
 	return &InstanceSelection{
-		InstanceID:     fmt.Sprintf("%d", selected.ID),
-		ProviderKey:    selected.ProviderKey,
-		Config:         config,
-		SupportedTypes: selected.SupportedTypes,
-		PaymentMode:    selected.PaymentMode,
+		InstanceID:      fmt.Sprintf("%d", selected.ID),
+		ConfigUpdatedAt: selected.UpdatedAt,
+		ProviderKey:     selected.ProviderKey,
+		Config:          config,
+		SupportedTypes:  selected.SupportedTypes,
+		PaymentMode:     selected.PaymentMode,
 	}, nil
 }
 
