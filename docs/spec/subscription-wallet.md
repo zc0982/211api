@@ -44,6 +44,7 @@ EasyPay 没有自动退款查询能力。已持久化未知应答、且没有未
 ### 为什么直接回退旧版二进制不安全
 
 - **冻结本金泄漏风险**：旧版超时任务直接将订单 `PENDING → EXPIRED` 且不释放 `frozen_recharged_balance`；后续再次升级新版时，自动关闭路径只处理 `PENDING` 订单，会导致 `EXPIRED + FROZEN` 订单无法自动释放。
+- **已释放混合单误开通**：旧版 `toPaid` 接受 `CANCELLED` 和 `updated_at` 仍在 5 分钟宽限内的 `EXPIRED` 订单的迟到付款回执，不检查 `balance_status`。本金已经退回时，用户只付外部差额就可能开通完整订阅。
 - **退款逻辑不兼容**：旧版退款不识别 `balance_amount`、`settled_refund_amount` 与 `refund_attempt_id`，可能按错误金额出款或漏退实充本金。
 - **本金锚定漂移**：旧版赠金、返利、兑换码及后台加款不锚定 `recharged_balance`，在旧版下产生的赠金写入可能令已消费本金重新计入可抵扣额。
 - **不可逆向前迁移**：迁移 `254`、`255`、`256` 均为向前迁移且不提供 down 脚本；其中 `255` 将 `payment_orders.pay_amount` 变更为 `DECIMAL(21,3)` 会重写 `payment_orders` 表并短暂持有 `ACCESS EXCLUSIVE` 锁。
@@ -82,8 +83,42 @@ EasyPay 没有自动退款查询能力。已持久化未知应答、且没有未
    -- 4) 未结算的 BatchImage 本金冻结记录（等待任务结算或释放完成）
    SELECT count(*) FROM batch_image_wallet_holds WHERE settled = FALSE;
    ```
-3. **保留数据库结构，严禁回退迁移**：不要执行 `DROP COLUMN` 或回改 `pay_amount` 类型；迁移 `254`/`255`/`256` 新增的列均有安全默认值，不会阻塞旧版基础查询，但切勿在旧版运行期间手工对 `balance_amount > 0` 的订阅单发起退款。
-4. **回退旧版二进制与后续再次升级准备**：完成回退后记录回滚时间点；在未来重新升级到含实充余额功能的版本前，须先核对回滚期间是否发生过赠金/余额写入及本金漂移，并确认 `users.frozen_recharged_balance = 0`（无遗留悬挂冻结）后再重新开放订阅余额抵扣。
+3. **核对已释放混合单，隔离迟到回执**：完成第 2 步后、停新版前执行以下只读 SQL。同一快照返回总数和逐单清单，覆盖强制释放、无恢复期限和早已过恢复期的订单。
+
+   ```sql
+   BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
+
+   SELECT count(*) AS watch_order_count
+   FROM payment_orders
+   WHERE balance_amount > 0
+     AND balance_status = 'RELEASED'
+     AND paid_at IS NULL
+     AND status IN ('CANCELLED', 'EXPIRED');
+
+   SELECT id, out_trade_no, payment_trade_no, payment_type,
+          provider_key, provider_instance_id,
+          provider_snapshot ->> 'payment_mode' AS payment_mode,
+          provider_snapshot ->> 'merchant_id' AS merchant_id,
+          provider_snapshot ->> 'merchant_app_id' AS merchant_app_id,
+          provider_snapshot ->> 'currency' AS currency,
+          status, balance_status, balance_amount, pay_amount,
+          created_at, expires_at, updated_at
+   FROM payment_orders
+   WHERE balance_amount > 0
+     AND balance_status = 'RELEASED'
+     AND paid_at IS NULL
+     AND status IN ('CANCELLED', 'EXPIRED')
+   ORDER BY id;
+
+   COMMIT;
+   ```
+
+   - 保存带查询时间的订单观察清单。每单根据原支付通道、支付实例和原商户，用商户订单号 `out_trade_no` 或网关交易号 `payment_trade_no` 在原网关核对付款和关单状态，确认网关已关单或确实不可再支付。以网关证据为准，站内状态、恢复期届满或单次查无记录不足以确认。记录查证时间、网关状态及证据。缺失商户或币种时，依据原交易记录人工核实。
+   - EasyPay popup 无关单接口。遇到这类订单、关单失败或网关状态不明，先人工核对和处置，保留网关查询或商户支持记录。已有扣款的订单须在切换前核实并处理。任何订单不能确认已关单或不可再支付，或无法安全隔离其迟到回执时，暂停回滚。
+   - 应用没有按订单屏蔽回调的开关。切换前在实际流量入口实施并验证隔离，确保清单订单的回调和主动补单请求无法到达旧版开通流程。核对对应通道的 `/api/v1/payment/webhook/` 路由、登录查单以及签名恢复入口；需要按通道或入口隔离时，先评估对其他在途订单的影响。保持网关侧的事件记录可供对账，无法安全实施隔离就暂停回滚。
+4. **保留数据库结构，严禁回退迁移**：不要执行 `DROP COLUMN` 或回改 `pay_amount` 类型；迁移 `254`/`255`/`256` 新增的列均有安全默认值，不会阻塞旧版基础查询。迟到扣款的原路退款按第 5 步处理，禁止使用旧版应用的退款入口处理 `balance_amount > 0` 的订阅单。
+5. **回退并持续对账**：记录回滚时间点，维持第 3 步的隔离。在旧版运行期间按观察清单监控原网关回调、重试记录和对账单，以原商户、商户订单号、网关交易号、外部实付金额和币种逐单核实。发现迟到扣款时，禁止把回执重放给旧版或在旧版查单、补单和开通。核实扣款且确认未退款后，经原支付通道原路退还该笔外部实付，记录订单号、交易号、金额币种、退款编号、最终状态和处理人；退款状态未知时继续核对原退款记录。发现旧版出现 `ORDER_RECOVERED` 或已开通迹象，立即暂停相关处理并核对订阅权益和付款记录。
+6. **再次升级前核对本金**：重新升级到含实充余额功能的版本前，须先核对回滚期间是否发生过赠金/余额写入及本金漂移，并确认 `users.frozen_recharged_balance = 0`（无遗留悬挂冻结）后再重新开放订阅余额抵扣。
 
 充值退款若不能从可用本金扣足，必须先处理可能归还本金的冻结或已扣款订阅。否则同一笔本金可能已从网关退回，又通过订阅退款进入可抵扣余额。管理员选择保留账户余额时，已退现金对应的账户额度按普通余额归还。
 
