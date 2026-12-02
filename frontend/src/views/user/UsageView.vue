@@ -11,7 +11,7 @@
         </button>
       </header>
       <UsageStatsCards v-if="usageStats" class="console-usage-stats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
-      <p v-else class="card p-4 text-sm text-gray-500" role="status">
+      <p v-else class="card p-4 text-sm text-gray-500 dark:text-gray-400" role="status">
         {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
       </p>
 
@@ -535,6 +535,10 @@ const loadLogs = async () => {
     }
   } catch (error: any) {
     if (error?.name !== 'AbortError' && error?.code !== 'ERR_CANCELED') {
+      if (abortController === controller && !controller.signal.aborted) {
+        usageLogs.value = []
+        pagination.total = 0
+      }
       appStore.showError(t('usage.failedToLoad'))
     }
   } finally {

@@ -409,6 +409,8 @@ func TestContentModeration_ConfigChangeInvalidatesCleanCacheEvalDigest(t *testin
 	}}
 	svc := NewContentModerationService(settingRepo, &contentModerationTestRepo{}, nil, nil, nil, nil, nil, nil)
 	t.Cleanup(svc.Stop)
+	// 本用例只验证同步前置检查与配置热更新，先停止后台 worker 再替换 httpClient 以避免数据竞态。
+	svc.Stop()
 	svc.httpClient = &http.Client{
 		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			upstreamCalls.Add(1)

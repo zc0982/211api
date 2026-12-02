@@ -1482,7 +1482,7 @@ const keyStatusBadge = (status: string) =>
   status === 'active' ? 'badge-success'
     : status === 'quota_exhausted' || status === 'expired' ? 'badge-warning'
       : 'badge-gray'
-// 今日 / 近30天实际花费（批量用量接口）；加载中或无数据时显示 $0.0000，与原表格一致。
+// 格式化已就绪的今日 / 近30天实际花费（批量用量接口）；加载中骨架与无统计占位由模板分支处理。
 const keySpend = (id: number, range: 'today' | 'total') => {
   const stats = usageStats.value[id]
   const value = range === 'today' ? stats?.today_actual_cost : stats?.total_actual_cost

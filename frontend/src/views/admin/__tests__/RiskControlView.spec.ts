@@ -633,4 +633,30 @@ describe('admin RiskControlView', () => {
     )
     wrapper.unmount()
   })
+
+  it('defaults excluded_accounts to an empty list when legacy config responses omit the field', async () => {
+    const legacyConfig = { ...baseConfig() } as Record<string, unknown>
+    delete legacyConfig.excluded_accounts
+    getConfig.mockResolvedValue(legacyConfig as unknown as ContentModerationConfig)
+
+    const wrapper = mount(RiskControlView, {
+      global: {
+        stubs: {
+          AppLayout: AppLayoutStub,
+          BaseDialog: BaseDialogStub,
+          Icon: true,
+          Select: true,
+          Toggle: true,
+          Pagination: true,
+          ModelWhitelistSelector: ModelWhitelistSelectorStub,
+          ProxySelector: true,
+        },
+      },
+    })
+
+    await flushPromises()
+    expect(showError).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-test="excluded-accounts-overview"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
 })

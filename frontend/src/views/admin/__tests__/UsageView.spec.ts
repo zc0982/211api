@@ -863,8 +863,8 @@ describe('admin UsageView Excel export', () => {
 	it('exports numeric cost components for image and text-only requests', async () => {
 		exportList.mockResolvedValueOnce({
 			items: [
-				{ input_cost: 0.001, image_input_cost: 0.020, image_output_cost: 0.120, total_cost: 0.141 },
-				{ output_cost: 0.003, cache_read_cost: 0.002, cache_creation_cost: 0.004, total_cost: 0.009 },
+				{ input_cost: 0.001, image_input_cost: 0.020, image_output_cost: 0.120, total_cost: 0.141, cache_hit_rate: 0, user: null },
+				{ output_cost: 0.003, cache_read_cost: 0.002, cache_creation_cost: 0.004, total_cost: 0.009, cache_hit_rate: null, user: { id: 8, email: 'bob@test.com', username: '  ' } },
 			],
 			total: 2,
 		})
@@ -881,5 +881,9 @@ describe('admin UsageView Excel export', () => {
 			[0.001, 0, 0.020, 0.120, 0, 0],
 			[0, 0.003, 0, 0, 0.002, 0.004],
 		])
+		expect(rows[0][33]).toEqual({ t: 'n', v: 0, z: '0.0%' })
+		expect(rows[0][34]).toBe('')
+		expect(rows[1][33]).toBeNull()
+		expect(rows[1][34]).toBe('')
 	})
 })

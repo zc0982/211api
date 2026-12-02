@@ -251,6 +251,30 @@ describe('user UsageView', () => {
     wrapper.unmount()
   })
 
+  it('clears stale usage logs and blocks CSV export when a filter reload fails', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    expect((wrapper.vm as any).usageLogs).toHaveLength(1)
+    expect((wrapper.vm as any).pagination.total).toBe(1)
+
+    query.mockRejectedValueOnce(new Error('network timeout'))
+    const select = wrapper.findAllComponents(Select).find((item) =>
+      item.props('options').some((option: SelectOption) => option.label === 'All API Keys')
+    )!
+    select.vm.$emit('update:modelValue', 1)
+    select.vm.$emit('change', 1)
+    await flushPromises()
+
+    expect(showError).toHaveBeenCalledWith('Failed to load')
+    expect((wrapper.vm as any).usageLogs).toEqual([])
+    expect((wrapper.vm as any).pagination.total).toBe(0)
+
+    await wrapper.findAll('button').find((button) => button.text() === 'Export CSV')!.trigger('click')
+    await flushPromises()
+    expect(showWarning).toHaveBeenCalledWith('No data')
+    wrapper.unmount()
+  })
+
   it('only accepts the current error page response and loading state', async () => {
     const wrapper = mountUsageView()
     await flushPromises()
