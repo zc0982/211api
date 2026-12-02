@@ -116,4 +116,3 @@
   - `go test -tags=unit -race -count=5 ./internal/service -run TestContentModeration`：**5/5 通过**（`15.976s`，0 DATA RACE）
   - `go test -tags=unit -count=1 ./internal/service`：**通过**（`215.561s`）
   - `golangci-lint run --timeout=30m`（v2.14.0）：**通过**（`0 issues.`）
-
