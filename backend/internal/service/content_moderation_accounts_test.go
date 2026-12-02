@@ -89,6 +89,7 @@ func TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects(t *t
 		SettingKeyContentModerationConfig: string(rawCfg),
 	}}
 	svc := NewContentModerationService(settingRepo, repo, hashCache, nil, nil, nil, nil, nil)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{"messages":[{"role":"user","content":"forbidden-word violent text"}]}`)
 
@@ -106,9 +107,10 @@ func TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects(t *t
 	require.False(t, decision.Flagged)
 	require.Zero(t, upstreamHits.Load())
 	require.Empty(t, hashCache.checked, "排除账户不得查询 Redis 违规哈希")
-	require.Empty(t, repo.logs)
+	require.Empty(t, repo.snapshotLogs())
 
 	// 事后 image_safety 与 cyber_policy 是上游给出的判定，排除账户不豁免：仍需留证与计数。
+	// RecordImageSafetyEvent 经现有异步留证队列落库，需通过线程安全快照等待两笔事件均写入。
 	svc.RecordImageSafetyEvent(context.Background(), ImageSafetyRecordInput{
 		UserID:         88,
 		Model:          "gpt-image-1",
@@ -120,8 +122,18 @@ func TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects(t *t
 		Model:           "gpt-5.4",
 		UpstreamMessage: "cyber policy violation",
 	})
-	require.Len(t, repo.logs, 2, "排除账户不得豁免上游安全事件留证")
+	require.Eventually(t, func() bool {
+		return len(repo.snapshotLogs()) == 2
+	}, 3*time.Second, 10*time.Millisecond, "排除账户不得豁免上游安全事件留证")
+	evidenceLogs := repo.snapshotLogs()
+	require.Len(t, evidenceLogs, 2, "排除账户不得豁免上游安全事件留证")
+	require.ElementsMatch(t, []string{
+		ContentModerationActionImageSafety,
+		ContentModerationActionCyberPolicy,
+	}, []string{evidenceLogs[0].Action, evidenceLogs[1].Action})
+	repo.mu.Lock()
 	repo.logs = nil
+	repo.mu.Unlock()
 
 	// 2. 非排除账户 303：正常执行拦截。
 	hashCache.hasResult = false
@@ -186,6 +198,7 @@ func TestContentModeration_CleanCacheAndSingleflightOptimization(t *testing.T) {
 		SettingKeyContentModerationConfig: string(rawCfg),
 	}}
 	svc := NewContentModerationService(settingRepo, &contentModerationTestRepo{}, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(svc.Stop)
 
 	body := []byte(`{"messages":[{"role":"user","content":"continue with the implementation"}]}`)
 
@@ -290,6 +303,7 @@ func TestContentModeration_ExternalImageURLNotCachedInCleanCache(t *testing.T) {
 		SettingKeyContentModerationConfig: string(rawCfg),
 	}}
 	svc := NewContentModerationService(settingRepo, &contentModerationTestRepo{}, nil, nil, nil, moderationReviewStubProxyRepo{}, nil, nil)
+	t.Cleanup(svc.Stop)
 	mockClient := &http.Client{
 		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			upstreamCalls.Add(1)
@@ -394,6 +408,7 @@ func TestContentModeration_ConfigChangeInvalidatesCleanCacheEvalDigest(t *testin
 		SettingKeyContentModerationConfig: string(rawCfg),
 	}}
 	svc := NewContentModerationService(settingRepo, &contentModerationTestRepo{}, nil, nil, nil, nil, nil, nil)
+	t.Cleanup(svc.Stop)
 	svc.httpClient = &http.Client{
 		Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
 			upstreamCalls.Add(1)
@@ -451,6 +466,7 @@ func BenchmarkContentModerationExcludedAccount(b *testing.B) {
 		SettingKeyRiskControlEnabled:      "true",
 		SettingKeyContentModerationConfig: string(raw),
 	}}, &contentModerationTestRepo{}, nil, nil, nil, nil, nil, nil)
+	b.Cleanup(svc.Stop)
 	_, err = svc.loadRuntimeSnapshot(context.Background())
 	require.NoError(b, err)
 

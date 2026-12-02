@@ -100,3 +100,20 @@
 | 前端依赖安全门禁 | `pnpm --dir frontend audit --prod --audit-level=high --json` + `tools/check_pnpm_audit_exceptions.py` | **通过**（`Audit exceptions validated.`） |
 | 发布脚本测试 | `uv run --with pyyaml python3 -m unittest discover -s .github/release-tools -p test_release_matrix.py` + `bash -n .github/release-tools/release-images.sh` | **通过**（12 tests OK，语法校验通过） |
 | Compose simple mode 环境测试 | `/bin/sh deploy/tests/docker-compose-simple-mode-env-test.sh` | **本机跳过（环境限制）**：本机 Docker CLI 未安装 `docker compose` 子命令插件（`docker: unknown command: docker compose`），交由 GitHub Actions `backend-ci.yml` 的 `shell` job 实跑验证。 |
+
+## PR #120 CI 首轮修复（`test` job `143615360570`）
+
+- **失败现象**：GitHub Actions `CI`（run `46924487234`）中 `Security Scan`、`frontend`、`shell`、`golangci-lint`、`race-service` 等均绿，仅 `test` job 的 `TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects`（`backend/internal/service/content_moderation_accounts_test.go:123`）失败，报错 `should have 2 item(s), but has 1`（仅收到同步写入的 `cyber_policy` 留证）。
+- **根因定位（已本地复现 15/20 失败）**：
+  1. 生产留证逻辑本身无缺陷：211API（PR #116）刻意让 `RecordImageSafetyEvent` 经既有异步队列 `s.enqueueRecord(...)` 写入（避免阻塞图像网关请求），且 `worker()` 对 `task.log != nil` 的留证任务在检查 `ExcludedAccountIDs` 之前直接落库，排除账户绝不会豁免 `image_safety` 或 `cyber_policy` 留证。
+  2. 上游 `v0.2.27` 的 `RecordImageSafetyEvent` 仍同步调用 `s.repo.CreateLog`，因此上游新增测试在调用 `RecordImageSafetyEvent` 与 `RecordCyberPolicyEvent` 后立即无锁读取 `repo.logs` 并做同步长度断言（同时无锁重置 `repo.logs = nil`，且测试内多处 `NewContentModerationService` 未注册 `t.Cleanup(svc.Stop)` 导致后台 worker 泄漏）。在非 `-race` 场景下主协程快于异步 worker 时，就会漏看尚未消费完毕的 `image_safety` 记录，并存在潜在数据竞态。
+- **修复改动（`backend/internal/service/content_moderation_accounts_test.go`）**：
+  - 保留并强化“排除账户不得豁免上游安全事件留证”断言：改用线程安全的 `repo.snapshotLogs()` 配合 `require.Eventually`（3s / 10ms，与 `content_moderation_image_safety_test.go` 一致）等待两笔留证落库，并显式校验同时包含 `ContentModerationActionImageSafety` 与 `ContentModerationActionCyberPolicy`。
+  - 对 `repo.logs` 的初始化判空与重置均通过 `repo.snapshotLogs()` / `repo.mu` 同步，消除潜在竞态。
+  - 为该测试文件内所有 `NewContentModerationService` 实例补齐 `t.Cleanup(svc.Stop)` / `b.Cleanup(svc.Stop)`。
+- **本地压测与复验结果**：
+  - `go test -tags=unit -count=20 ./internal/service -run TestContentModeration_ExcludedAccountSkipsAllStagesWithZeroSideEffects`：**20/20 通过**（`1.328s`）
+  - `go test -tags=unit -race -count=5 ./internal/service -run TestContentModeration`：**5/5 通过**（`15.976s`，0 DATA RACE）
+  - `go test -tags=unit -count=1 ./internal/service`：**通过**（`215.561s`）
+  - `golangci-lint run --timeout=30m`（v2.14.0）：**通过**（`0 issues.`）
+
