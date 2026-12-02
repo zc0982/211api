@@ -143,8 +143,15 @@
               <span v-else class="console-key-unlimited" data-test="mobile-unlimited">{{ t('keys.unlimitedQuota') }}</span>
             </span>
             <span class="console-mobile-record-meta console-key-spend">
-              <span>{{ t('keys.today') }} <b class="font-mono">{{ keySpend(row.id, 'today') }}</b></span>
-              <span>{{ t('keys.total') }} <b class="font-mono">{{ keySpend(row.id, 'total') }}</b></span>
+              <span v-for="range in (['today', 'total'] as const)" :key="range">
+                {{ t(range === 'today' ? 'keys.today' : 'keys.total') }}
+                <span
+                  v-if="usageLoading"
+                  class="inline-block h-3 w-12 animate-pulse rounded bg-gray-200 align-middle dark:bg-dark-600"
+                />
+                <b v-else-if="usageStats[row.id]" class="font-mono">{{ keySpend(row.id, range) }}</b>
+                <b v-else class="font-mono" :title="t('usage.statsUnavailable')">—</b>
+              </span>
             </span>
           </template>
           <template #detail="{ row }">
@@ -343,11 +350,12 @@
                 <span v-for="range in (['today', 'total'] as const)" :key="range">
                   {{ t(range === 'today' ? 'keys.today' : 'keys.total') }}
                   <span
-                    v-if="usageLoading && !usageStats[row.id]"
+                    v-if="usageLoading"
                     :data-test="range === 'today' ? 'usage-pending' : undefined"
                     class="inline-block h-3 w-12 animate-pulse rounded bg-gray-200 align-middle dark:bg-dark-600"
                   />
-                  <b v-else class="font-mono">{{ keySpend(row.id, range) }}</b>
+                  <b v-else-if="usageStats[row.id]" class="font-mono">{{ keySpend(row.id, range) }}</b>
+                  <b v-else class="font-mono" :title="t('usage.statsUnavailable')">—</b>
                 </span>
               </div>
             </div>
@@ -1718,6 +1726,7 @@ const loadApiKeys = async () => {
   abortController = controller
   const { signal } = controller
   loading.value = true
+  usageStats.value = {}
   usageLoading.value = false
   try {
     // Build filters
