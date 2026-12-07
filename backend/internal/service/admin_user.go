@@ -24,6 +24,7 @@ import (
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
+	"github.com/shopspring/decimal"
 )
 
 const paymentSubscriptionHistoryIDOffset int64 = 1_000_000_000_000
@@ -729,7 +730,7 @@ func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int
 		if err != nil {
 			return nil, 0, 0, err
 		}
-		totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+		totalRecharged, err := s.sumUserTotalRecharged(ctx, userID)
 		if err != nil {
 			return nil, 0, 0, err
 		}
@@ -750,7 +751,7 @@ func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int
 	}
 	total := result.Total
 	// Aggregate total recharged amount (only once, regardless of type filter)
-	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+	totalRecharged, err := s.sumUserTotalRecharged(ctx, userID)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -778,7 +779,7 @@ func (s *adminServiceImpl) getSubscriptionUserBalanceHistory(ctx context.Context
 	}
 	codes := mergeBalanceHistorySources(params, redeemCodes, paymentSubCodes)
 
-	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+	totalRecharged, err := s.sumUserTotalRecharged(ctx, userID)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -802,7 +803,7 @@ func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID 
 	}
 	codes := mergeBalanceHistorySources(params, redeemCodes, affiliateCodes, paymentSubCodes)
 
-	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+	totalRecharged, err := s.sumUserTotalRecharged(ctx, userID)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -867,6 +868,26 @@ func (s *adminServiceImpl) listPaymentSubscriptionHistoryForMerge(ctx context.Co
 	})
 }
 
+const refundAuditPriorOrderCompletedRegex = `(^|[,{[:space:]])"priorOrder"[[:space:]]*:[[:space:]]*\{[[:space:]]*"status"[[:space:]]*:[[:space:]]*"COMPLETED"`
+
+func paymentAuditDetailPriorOrderStatusCompleted(dialectName, detailCol string) *entsql.Predicate {
+	if dialectName == dialect.SQLite {
+		return entsql.P(func(b *entsql.Builder) {
+			b.WriteString("CASE WHEN json_valid(")
+			b.WriteString(detailCol)
+			b.WriteString(") THEN json_extract(")
+			b.WriteString(detailCol)
+			b.WriteString(", '$.priorOrder.status') END = ")
+			b.Arg(OrderStatusCompleted)
+		})
+	}
+	return entsql.P(func(b *entsql.Builder) {
+		b.WriteString(detailCol)
+		b.WriteString(" ~ ")
+		b.Arg(refundAuditPriorOrderCompletedRegex)
+	})
+}
+
 func paymentOrderHasSubscriptionAssignmentAudit() predicate.PaymentOrder {
 	return predicate.PaymentOrder(func(s *entsql.Selector) {
 		d := entsql.Dialect(s.Dialect())
@@ -880,7 +901,16 @@ func paymentOrderHasSubscriptionAssignmentAudit() predicate.PaymentOrder {
 					b.WriteString(s.C(paymentorder.FieldID))
 					b.WriteString(" AS TEXT)")
 				}),
-				entsql.In(auditTable.C(paymentauditlog.FieldAction), "SUBSCRIPTION_ASSIGNED", "SUBSCRIPTION_SUCCESS"),
+				entsql.Or(
+					entsql.In(auditTable.C(paymentauditlog.FieldAction), "SUBSCRIPTION_ASSIGNED", "SUBSCRIPTION_SUCCESS"),
+					entsql.And(
+						entsql.Or(
+							entsql.Like(auditTable.C(paymentauditlog.FieldAction), refundPreparationAudit+"%"),
+							entsql.Like(auditTable.C(paymentauditlog.FieldAction), "REFUND_PENDING:%"),
+						),
+						paymentAuditDetailPriorOrderStatusCompleted(s.Dialect(), auditTable.C(paymentauditlog.FieldDetail)),
+					),
+				),
 			))
 		s.Where(entsql.Exists(sub))
 	})
@@ -897,6 +927,51 @@ func buildFulfilledPaymentSubscriptionPredicates(userID int64) []predicate.Payme
 			paymentOrderHasSubscriptionAssignmentAudit(),
 		),
 	}
+}
+
+func paymentSubscriptionExternalAmountSumAggregate() dbent.AggregateFunc {
+	return func(s *entsql.Selector) string {
+		amountCol := s.C(paymentorder.FieldAmount)
+		balanceCol := s.C(paymentorder.FieldBalanceAmount)
+		return fmt.Sprintf(
+			"COALESCE(SUM(CASE WHEN %s <= 0 THEN 0 WHEN %s <= 0 THEN %s WHEN %s > %s THEN %s - %s ELSE 0 END), 0)",
+			amountCol, balanceCol, amountCol, amountCol, balanceCol, amountCol, balanceCol,
+		)
+	}
+}
+
+func (s *adminServiceImpl) sumFulfilledPaymentSubscriptionExternalAmount(ctx context.Context, userID int64) (float64, error) {
+	if s == nil || s.entClient == nil || userID <= 0 {
+		return 0, nil
+	}
+	var result []struct {
+		Sum float64 `json:"sum"`
+	}
+	err := s.entClient.PaymentOrder.Query().
+		Where(buildFulfilledPaymentSubscriptionPredicates(userID)...).
+		Aggregate(dbent.As(paymentSubscriptionExternalAmountSumAggregate(), "sum")).
+		Scan(ctx, &result)
+	if err != nil {
+		return 0, err
+	}
+	if len(result) == 0 {
+		return 0, nil
+	}
+	return result[0].Sum, nil
+}
+
+func (s *adminServiceImpl) sumUserTotalRecharged(ctx context.Context, userID int64) (float64, error) {
+	redeemSum, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	subscriptionSum, err := s.sumFulfilledPaymentSubscriptionExternalAmount(ctx, userID)
+	if err != nil {
+		return 0, err
+	}
+	return decimal.NewFromFloat(redeemSum).
+		Add(decimal.NewFromFloat(subscriptionSum).Round(2)).
+		InexactFloat64(), nil
 }
 
 func (s *adminServiceImpl) listPaymentSubscriptionHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, error) {
@@ -969,18 +1044,26 @@ func (s *adminServiceImpl) listPaymentSubscriptionHistory(ctx context.Context, u
 			grp = groupsByID[gid]
 		}
 		code := firstNonEmpty(strings.TrimSpace(o.OutTradeNo), strings.TrimSpace(o.RechargeCode), fmt.Sprintf("PAY-%d", o.ID))
+		orderAmount := o.Amount
+		payAmount := o.PayAmount
+		balanceAmount := o.BalanceAmount
+		currency := PaymentOrderCurrency(o)
 		codes = append(codes, RedeemCode{
-			ID:           -(paymentSubscriptionHistoryIDOffset + o.ID),
-			Code:         code,
-			Type:         RedeemTypeSubscription,
-			Value:        float64(days),
-			Status:       StatusUsed,
-			UsedBy:       &usedBy,
-			UsedAt:       &usedAt,
-			CreatedAt:    o.CreatedAt,
-			GroupID:      groupID,
-			ValidityDays: days,
-			Group:        grp,
+			ID:                   -(paymentSubscriptionHistoryIDOffset + o.ID),
+			Code:                 code,
+			Type:                 RedeemTypeSubscription,
+			Value:                float64(days),
+			Status:               StatusUsed,
+			UsedBy:               &usedBy,
+			UsedAt:               &usedAt,
+			CreatedAt:            o.CreatedAt,
+			GroupID:              groupID,
+			ValidityDays:         days,
+			PaymentAmount:        &orderAmount,
+			PaymentPayAmount:     &payAmount,
+			PaymentBalanceAmount: &balanceAmount,
+			PaymentCurrency:      currency,
+			Group:                grp,
 		})
 	}
 

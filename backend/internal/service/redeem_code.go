@@ -21,6 +21,12 @@ type RedeemCode struct {
 	GroupID      *int64
 	ValidityDays int
 
+	// 仅在管理员余额变动记录合并订阅支付订单时填充，用于展示订单与抵扣金额。
+	PaymentAmount        *float64
+	PaymentPayAmount     *float64
+	PaymentBalanceAmount *float64
+	PaymentCurrency      string
+
 	User  *User
 	Group *Group
 }

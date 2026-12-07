@@ -3,7 +3,9 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -273,12 +275,39 @@ func createTestBalanceHistoryOrder(
 	completedAt *time.Time,
 ) *dbent.PaymentOrder {
 	t.Helper()
+	return createTestBalanceHistoryOrderWithAmounts(
+		t, ctx, client, user, outTradeNo, orderType, paymentType, status,
+		20, 20, balanceAmount, balanceStatus, "", groupID, days, createdAt, paidAt, completedAt,
+	)
+}
+
+func createTestBalanceHistoryOrderWithAmounts(
+	t *testing.T,
+	ctx context.Context,
+	client *dbent.Client,
+	user *dbent.User,
+	outTradeNo string,
+	orderType string,
+	paymentType string,
+	status string,
+	amount float64,
+	payAmount float64,
+	balanceAmount float64,
+	balanceStatus string,
+	currency string,
+	groupID *int64,
+	days *int,
+	createdAt time.Time,
+	paidAt *time.Time,
+	completedAt *time.Time,
+) *dbent.PaymentOrder {
+	t.Helper()
 	b := client.PaymentOrder.Create().
 		SetUserID(user.ID).
 		SetUserEmail(user.Email).
 		SetUserName(user.Username).
-		SetAmount(20).
-		SetPayAmount(20).
+		SetAmount(amount).
+		SetPayAmount(payAmount).
 		SetBalanceAmount(balanceAmount).
 		SetBalanceStatus(balanceStatus).
 		SetRechargeCode("PAY-" + outTradeNo).
@@ -291,6 +320,9 @@ func createTestBalanceHistoryOrder(
 		SetClientIP("127.0.0.1").
 		SetSrcHost("example.com").
 		SetCreatedAt(createdAt)
+	if currency != "" {
+		b.SetProviderSnapshot(map[string]any{"currency": currency})
+	}
 	if groupID != nil {
 		b.SetSubscriptionGroupID(*groupID)
 	}
@@ -385,7 +417,7 @@ func TestGetUserBalanceHistorySubscriptionMergesPaymentOrdersAndRedeemCodes(t *t
 	onlineOrder := createTestBalanceHistoryOrder(t, ctx, client, user, "sub2_online_1", payment.OrderTypeSubscription, "alipay", OrderStatusCompleted, 0, walletStatusNone, &activeGroup.ID, &d30, t6.Add(-time.Minute), &t6, &t6)
 
 	// 4) Pure-wallet subscription order (t5) + subscription_balance ledger entry
-	walletOrder := createTestBalanceHistoryOrder(t, ctx, client, user, "sub2_wallet_1", payment.OrderTypeSubscription, subscriptionWalletMethod, OrderStatusCompleted, 19.8, walletStatusCaptured, &activeGroup.ID, &d30, t5.Add(-time.Minute), &t5, &t5)
+	walletOrder := createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_wallet_1", payment.OrderTypeSubscription, subscriptionWalletMethod, OrderStatusCompleted, 19.8, 0, 19.8, walletStatusCaptured, "", &activeGroup.ID, &d30, t5.Add(-time.Minute), &t5, &t5)
 	_, err = client.RedeemCode.Create().
 		SetCode(fmt.Sprintf("SUB-%d-charge", walletOrder.ID)).
 		SetType(RedeemTypeSubscriptionBalance).
@@ -397,7 +429,7 @@ func TestGetUserBalanceHistorySubscriptionMergesPaymentOrdersAndRedeemCodes(t *t
 	require.NoError(t, err)
 
 	// 5) Mixed-wallet subscription order linked to soft-deleted group (t4)
-	mixedOrder := createTestBalanceHistoryOrder(t, ctx, client, user, "sub2_mixed_1", payment.OrderTypeSubscription, "wxpay", OrderStatusCompleted, 10, walletStatusCaptured, &deletedGroup.ID, &d60, t4.Add(-time.Minute), &t4, &t4)
+	mixedOrder := createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_mixed_1", payment.OrderTypeSubscription, "wxpay", OrderStatusCompleted, 20, 10, 10, walletStatusCaptured, "CNY", &deletedGroup.ID, &d60, t4.Add(-time.Minute), &t4, &t4)
 
 	// 6) Refunded after completion subscription order (t3)
 	refundedCompletedOrder := createTestBalanceHistoryOrder(t, ctx, client, user, "sub2_refunded_1", payment.OrderTypeSubscription, "stripe", OrderStatusRefunded, 0, walletStatusNone, &activeGroup.ID, &d30, t3.Add(-time.Minute), &t3, &t3)
@@ -424,7 +456,7 @@ func TestGetUserBalanceHistorySubscriptionMergesPaymentOrdersAndRedeemCodes(t *t
 	page1, total, totalRecharged, err := svc.GetUserBalanceHistory(ctx, user.ID, 1, 3, RedeemTypeSubscription)
 	require.NoError(t, err)
 	require.Equal(t, int64(6), total)
-	require.InDelta(t, 50.0, totalRecharged, 1e-9)
+	require.InDelta(t, 120.0, totalRecharged, 1e-9)
 	require.Len(t, page1, 3)
 
 	require.Equal(t, -(paymentSubscriptionHistoryIDOffset + onlineOrder.ID), page1[0].ID)
@@ -432,31 +464,57 @@ func TestGetUserBalanceHistorySubscriptionMergesPaymentOrdersAndRedeemCodes(t *t
 	require.Equal(t, 30, page1[0].ValidityDays)
 	require.NotNil(t, page1[0].Group)
 	require.Equal(t, "Claude Pro", page1[0].Group.Name)
+	require.NotNil(t, page1[0].PaymentAmount)
+	require.InDelta(t, 20.0, *page1[0].PaymentAmount, 1e-9)
+	require.NotNil(t, page1[0].PaymentPayAmount)
+	require.InDelta(t, 20.0, *page1[0].PaymentPayAmount, 1e-9)
+	require.NotNil(t, page1[0].PaymentBalanceAmount)
+	require.InDelta(t, 0.0, *page1[0].PaymentBalanceAmount, 1e-9)
+	require.Equal(t, "CNY", page1[0].PaymentCurrency)
 
 	require.Equal(t, -(paymentSubscriptionHistoryIDOffset + walletOrder.ID), page1[1].ID)
 	require.Equal(t, "sub2_wallet_1", page1[1].Code)
 	require.Equal(t, 30, page1[1].ValidityDays)
+	require.NotNil(t, page1[1].PaymentAmount)
+	require.InDelta(t, 19.8, *page1[1].PaymentAmount, 1e-9)
+	require.NotNil(t, page1[1].PaymentPayAmount)
+	require.InDelta(t, 0.0, *page1[1].PaymentPayAmount, 1e-9)
+	require.NotNil(t, page1[1].PaymentBalanceAmount)
+	require.InDelta(t, 19.8, *page1[1].PaymentBalanceAmount, 1e-9)
+	require.Equal(t, "USD", page1[1].PaymentCurrency)
 
 	require.Equal(t, -(paymentSubscriptionHistoryIDOffset + mixedOrder.ID), page1[2].ID)
 	require.Equal(t, "sub2_mixed_1", page1[2].Code)
 	require.Equal(t, 60, page1[2].ValidityDays)
 	require.NotNil(t, page1[2].Group)
 	require.Equal(t, "Deleted Sub Group", page1[2].Group.Name)
+	require.NotNil(t, page1[2].PaymentAmount)
+	require.InDelta(t, 20.0, *page1[2].PaymentAmount, 1e-9)
+	require.NotNil(t, page1[2].PaymentPayAmount)
+	require.InDelta(t, 10.0, *page1[2].PaymentPayAmount, 1e-9)
+	require.NotNil(t, page1[2].PaymentBalanceAmount)
+	require.InDelta(t, 10.0, *page1[2].PaymentBalanceAmount, 1e-9)
+	require.Equal(t, "CNY", page1[2].PaymentCurrency)
 
 	page2, total2, totalRecharged2, err := svc.GetUserBalanceHistory(ctx, user.ID, 2, 3, RedeemTypeSubscription)
 	require.NoError(t, err)
 	require.Equal(t, int64(6), total2)
-	require.InDelta(t, 50.0, totalRecharged2, 1e-9)
+	require.InDelta(t, 120.0, totalRecharged2, 1e-9)
 	require.Len(t, page2, 3)
 
 	require.Equal(t, -(paymentSubscriptionHistoryIDOffset + refundedCompletedOrder.ID), page2[0].ID)
 	require.Equal(t, "sub2_refunded_1", page2[0].Code)
+	require.NotNil(t, page2[0].PaymentAmount)
 
 	require.Equal(t, redeemSub.ID, page2[1].ID)
 	require.Equal(t, "SUB-REDEEM-1", page2[1].Code)
 	require.Equal(t, 14, page2[1].ValidityDays)
 	require.NotNil(t, page2[1].Group)
 	require.Equal(t, "Claude Pro", page2[1].Group.Name)
+	require.Nil(t, page2[1].PaymentAmount)
+	require.Nil(t, page2[1].PaymentPayAmount)
+	require.Nil(t, page2[1].PaymentBalanceAmount)
+	require.Empty(t, page2[1].PaymentCurrency)
 
 	require.Equal(t, -(paymentSubscriptionHistoryIDOffset + legacyOrder.ID), page2[2].ID)
 	require.Equal(t, "sub2_legacy_1", page2[2].Code)
@@ -526,7 +584,7 @@ func TestGetUserBalanceHistoryAllTypesMergesRedeemAffiliateAndPaymentSubscriptio
 		Save(ctx)
 	require.NoError(t, err)
 
-	subOrder := createTestBalanceHistoryOrder(t, ctx, client, user, "sub2_all_types_1", payment.OrderTypeSubscription, subscriptionWalletMethod, OrderStatusCompleted, 10, walletStatusCaptured, &subGroup.ID, &d30, t5.Add(-time.Minute), &t5, &t5)
+	subOrder := createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_all_types_1", payment.OrderTypeSubscription, subscriptionWalletMethod, OrderStatusCompleted, 10, 0, 10, walletStatusCaptured, "", &subGroup.ID, &d30, t5.Add(-time.Minute), &t5, &t5)
 
 	// Insert affiliate transfer sharing the exact same numeric primary key as subOrder.ID to prove synthetic IDs stay disjoint.
 	_, err = db.ExecContext(ctx,
@@ -590,11 +648,10 @@ func TestPaymentOrderHasSubscriptionAssignmentAuditPostgresSQL(t *testing.T) {
 	query, args := sel.Query()
 
 	require.NotContains(t, query, "`")
-	require.Contains(
-		t,
-		query,
-		`EXISTS (SELECT 1 FROM "payment_audit_logs" WHERE "payment_audit_logs"."order_id" = CAST("payment_orders"."id" AS TEXT) AND "payment_audit_logs"."action" IN ($5, $6))`,
-	)
+	require.NotContains(t, query, "detail::jsonb")
+	require.NotContains(t, query, "json_valid")
+	require.NotContains(t, query, "json_extract")
+	require.Contains(t, query, `EXISTS (SELECT 1 FROM "payment_audit_logs" WHERE "payment_audit_logs"."order_id" = CAST("payment_orders"."id" AS TEXT) AND ("payment_audit_logs"."action" IN ($5, $6) OR (("payment_audit_logs"."action" LIKE $7 OR "payment_audit_logs"."action" LIKE $8) AND "payment_audit_logs"."detail" ~ $9)))`)
 	require.Equal(t, []any{
 		int64(42),
 		payment.OrderTypeSubscription,
@@ -602,6 +659,9 @@ func TestPaymentOrderHasSubscriptionAssignmentAuditPostgresSQL(t *testing.T) {
 		walletStatusCaptured,
 		"SUBSCRIPTION_ASSIGNED",
 		"SUBSCRIPTION_SUCCESS",
+		"REFUND_PREP:%",
+		"REFUND_PENDING:%",
+		refundAuditPriorOrderCompletedRegex,
 	}, args)
 }
 
@@ -783,4 +843,434 @@ func TestGetUserBalanceHistorySameTimestampPaginationNoDuplicatesOrGaps(t *testi
 		gotAllCodes = append(gotAllCodes, items[0].Code)
 	}
 	require.Equal(t, []string{"AFF-20", "AFF-19", "AFF-18", "sub2_same_3", "sub2_same_2", "sub2_same_1"}, gotAllCodes)
+}
+
+func TestGetUserBalanceHistoryTotalRechargedSubscriptionOnlyUser(t *testing.T) {
+	client, _ := newAdminBalanceHistoryTestClient(t)
+	ctx := context.Background()
+
+	user, err := client.User.Create().
+		SetEmail("sub-only@example.com").
+		SetUsername("subonly").
+		SetPasswordHash("hash").
+		SetRole(RoleUser).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	subGroup, err := client.Group.Create().
+		SetName("Sub Only Pro").
+		SetPlatform(PlatformAnthropic).
+		SetSubscriptionType(SubscriptionTypeSubscription).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	base := time.Date(2026, 6, 5, 10, 0, 0, 0, time.UTC)
+	t1 := base.Add(1 * time.Hour)
+	t2 := base.Add(2 * time.Hour)
+	days := 30
+
+	// 1) Pure online USD order (no redeem_codes at all)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_usd_only", payment.OrderTypeSubscription, "stripe", OrderStatusCompleted, 29.99, 29.99, 0, walletStatusNone, "USD", &subGroup.ID, &days, t1.Add(-time.Minute), &t1, &t1)
+	// 2) Pure online CNY order (pay_amount is 108.50 CNY, USD order amount is 15.01 -> total_recharged must count 15.01 USD)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_cny_only", payment.OrderTypeSubscription, "alipay", OrderStatusCompleted, 15.01, 108.50, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t2.Add(-time.Minute), &t2, &t2)
+
+	svc := &adminServiceImpl{
+		entClient:      client,
+		redeemCodeRepo: &entBalanceHistoryRedeemRepo{client: client},
+	}
+
+	for _, filter := range []string{"", RedeemTypeSubscription, RedeemTypeBalance, RedeemTypeAffiliateBalance, RedeemTypeConcurrency} {
+		items, total, totalRecharged, err := svc.GetUserBalanceHistory(ctx, user.ID, 1, 10, filter)
+		require.NoError(t, err, "filter=%q", filter)
+		require.InDelta(t, 45.0, totalRecharged, 1e-9, "filter=%q", filter)
+		if filter == "" || filter == RedeemTypeSubscription {
+			require.Equal(t, int64(2), total, "filter=%q", filter)
+			require.Len(t, items, 2, "filter=%q", filter)
+			require.Equal(t, "sub2_cny_only", items[0].Code)
+			require.NotNil(t, items[0].PaymentAmount)
+			require.InDelta(t, 15.01, *items[0].PaymentAmount, 1e-9)
+			require.NotNil(t, items[0].PaymentPayAmount)
+			require.InDelta(t, 108.50, *items[0].PaymentPayAmount, 1e-9)
+			require.Equal(t, "CNY", items[0].PaymentCurrency)
+
+			require.Equal(t, "sub2_usd_only", items[1].Code)
+			require.NotNil(t, items[1].PaymentAmount)
+			require.InDelta(t, 29.99, *items[1].PaymentAmount, 1e-9)
+			require.Equal(t, "USD", items[1].PaymentCurrency)
+		} else {
+			require.Equal(t, int64(0), total, "filter=%q", filter)
+			require.Empty(t, items, "filter=%q", filter)
+		}
+	}
+}
+
+func TestGetUserBalanceHistoryTotalRechargedMixedWalletAndExclusions(t *testing.T) {
+	client, _ := newAdminBalanceHistoryTestClient(t)
+	ctx := context.Background()
+
+	user, err := client.User.Create().
+		SetEmail("mixed-sub@example.com").
+		SetUsername("mixedsub").
+		SetPasswordHash("hash").
+		SetRole(RoleUser).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	otherUser, err := client.User.Create().
+		SetEmail("other-sub@example.com").
+		SetUsername("othersub").
+		SetPasswordHash("hash").
+		SetRole(RoleUser).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	subGroup, err := client.Group.Create().
+		SetName("Mixed Sub Pro").
+		SetPlatform(PlatformAnthropic).
+		SetSubscriptionType(SubscriptionTypeSubscription).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	base := time.Date(2026, 6, 6, 12, 0, 0, 0, time.UTC)
+	t1 := base.Add(1 * time.Hour)
+	t2 := base.Add(2 * time.Hour)
+	t3 := base.Add(3 * time.Hour)
+	t4 := base.Add(4 * time.Hour)
+	days := 30
+
+	// 1) Balance redeem (+50) & admin deduction (-5, ignored by SumPositiveBalanceByUser)
+	_, err = client.RedeemCode.Create().
+		SetCode("BAL-50-MIX").
+		SetType(RedeemTypeBalance).
+		SetValue(50).
+		SetStatus(StatusUsed).
+		SetUsedBy(user.ID).
+		SetUsedAt(t1).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.RedeemCode.Create().
+		SetCode("ADM-DEDUCT-5").
+		SetType(AdjustmentTypeAdminBalance).
+		SetValue(-5).
+		SetStatus(StatusUsed).
+		SetUsedBy(user.ID).
+		SetUsedAt(t1.Add(time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 2) Pure-wallet subscription ($19.80, balance_amount=$19.80 -> external 0)
+	pureWalletOrder := createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_pure_wallet", payment.OrderTypeSubscription, subscriptionWalletMethod, OrderStatusCompleted, 19.80, 0, 19.80, walletStatusCaptured, "", &subGroup.ID, &days, t2.Add(-time.Minute), &t2, &t2)
+	_, err = client.RedeemCode.Create().
+		SetCode(fmt.Sprintf("SUB-%d-charge", pureWalletOrder.ID)).
+		SetType(RedeemTypeSubscriptionBalance).
+		SetValue(-19.80).
+		SetStatus(StatusUsed).
+		SetUsedBy(user.ID).
+		SetUsedAt(t2).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 3) Mixed subscription ($30.00 total, $20.00 wallet, 72.00 CNY external -> +10.00 USD external)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_mixed_cny", payment.OrderTypeSubscription, "wxpay", OrderStatusCompleted, 30.00, 72.00, 20.00, walletStatusCaptured, "CNY", &subGroup.ID, &days, t3.Add(-time.Minute), &t3, &t3)
+
+	// 4) Subscription wallet refund ledger entry (+20.00) must not inflate total_recharged
+	_, err = client.RedeemCode.Create().
+		SetCode("SUB-REFUND-20").
+		SetType(RedeemTypeSubscriptionBalance).
+		SetValue(20.00).
+		SetStatus(StatusUsed).
+		SetUsedBy(user.ID).
+		SetUsedAt(t4).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 5) Edge cases: zero amount & balance_amount > amount should contribute 0 (never negative)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_zero_amt", payment.OrderTypeSubscription, "alipay", OrderStatusCompleted, 0, 0, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t4, &t4, &t4)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_over_wallet", payment.OrderTypeSubscription, subscriptionWalletMethod, OrderStatusCompleted, 10, 0, 15, walletStatusCaptured, "", &subGroup.ID, &days, t4, &t4, &t4)
+
+	// 6) Excluded orders: unfulfilled, late-expiry, balance order, other user order
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_pending_ex", payment.OrderTypeSubscription, "alipay", OrderStatusPending, 40, 280, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t4, nil, nil)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_expired_ex", payment.OrderTypeSubscription, "alipay", OrderStatusExpired, 40, 280, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t4, nil, nil)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_cancelled_ex", payment.OrderTypeSubscription, "alipay", OrderStatusCancelled, 40, 280, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t4, nil, nil)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_paid_ex", payment.OrderTypeSubscription, "alipay", OrderStatusPaid, 40, 280, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t4, &t4, nil)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_recharging_ex", payment.OrderTypeSubscription, "alipay", OrderStatusRecharging, 40, 280, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t4, &t4, nil)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_failed_ex", payment.OrderTypeSubscription, "alipay", OrderStatusFailed, 40, 280, 0, walletStatusNone, "CNY", &subGroup.ID, &days, t4, &t4, nil)
+	lateOrder := createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "sub2_late_ex", payment.OrderTypeSubscription, "alipay", OrderStatusRefunded, 40, 280, 10, walletStatusReleased, "CNY", &subGroup.ID, &days, t4, &t4, nil)
+	_, err = client.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(lateOrder.ID, 10)).
+		SetAction("PAYMENT_AFTER_EXPIRY").
+		Save(ctx)
+	require.NoError(t, err)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, user, "bal_order_ex", payment.OrderTypeBalance, "alipay", OrderStatusCompleted, 100, 700, 0, walletStatusNone, "CNY", nil, nil, t4, &t4, &t4)
+	createTestBalanceHistoryOrderWithAmounts(t, ctx, client, otherUser, "sub2_other_ex", payment.OrderTypeSubscription, "alipay", OrderStatusCompleted, 99, 99, 0, walletStatusNone, "USD", &subGroup.ID, &days, t4, &t4, &t4)
+
+	svc := &adminServiceImpl{
+		entClient:      client,
+		redeemCodeRepo: &entBalanceHistoryRedeemRepo{client: client},
+	}
+
+	for _, filter := range []string{"", RedeemTypeSubscription, RedeemTypeBalance, RedeemTypeAffiliateBalance, RedeemTypeSubscriptionBalance} {
+		_, _, totalRecharged, err := svc.GetUserBalanceHistory(ctx, user.ID, 1, 20, filter)
+		require.NoError(t, err, "filter=%q", filter)
+		require.InDelta(t, 60.0, totalRecharged, 1e-9, "filter=%q", filter)
+	}
+}
+
+func TestPaymentSubscriptionExternalAmountSumPostgresSQL(t *testing.T) {
+	t.Parallel()
+
+	d := entsql.Dialect(dialect.Postgres)
+	sel := d.Select(paymentSubscriptionExternalAmountSumAggregate()(d.Select().From(d.Table(paymentorder.Table)))).
+		From(d.Table(paymentorder.Table))
+	for _, pred := range buildFulfilledPaymentSubscriptionPredicates(42) {
+		pred(sel)
+	}
+	query, args := sel.Query()
+
+	require.NotContains(t, query, "`")
+	require.NotContains(t, query, "detail::jsonb")
+	require.NotContains(t, strings.ToUpper(query), "GREATEST(")
+	require.NotContains(t, strings.ToUpper(query), "MAX(")
+	require.Contains(t, query, `COALESCE(SUM(CASE WHEN "payment_orders"."amount" <= 0 THEN 0 WHEN "payment_orders"."balance_amount" <= 0 THEN "payment_orders"."amount" WHEN "payment_orders"."amount" > "payment_orders"."balance_amount" THEN "payment_orders"."amount" - "payment_orders"."balance_amount" ELSE 0 END), 0)`)
+	require.Contains(t, query, `EXISTS (SELECT 1 FROM "payment_audit_logs"`)
+	require.Equal(t, []any{
+		int64(42),
+		payment.OrderTypeSubscription,
+		OrderStatusCompleted,
+		walletStatusCaptured,
+		"SUBSCRIPTION_ASSIGNED",
+		"SUBSCRIPTION_SUCCESS",
+		"REFUND_PREP:%",
+		"REFUND_PENDING:%",
+		refundAuditPriorOrderCompletedRegex,
+	}, args)
+}
+
+func TestGetUserBalanceHistoryLegacySubscriptionRetainedAcrossRefundLifecycle(t *testing.T) {
+	client, _ := newAdminBalanceHistoryTestClient(t)
+	ctx := context.Background()
+
+	user, err := client.User.Create().
+		SetEmail("legacy-refund@example.com").
+		SetUsername("legacyrefund").
+		SetPasswordHash("hash").
+		SetRole(RoleUser).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	subGroup, err := client.Group.Create().
+		SetName("Legacy Sub Group").
+		SetPlatform(PlatformAnthropic).
+		SetSubscriptionType(SubscriptionTypeSubscription).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	base := time.Date(2026, 6, 7, 10, 0, 0, 0, time.UTC)
+	days := 30
+
+	// Legacy completed order: lacks completed_at and lacks SUBSCRIPTION_ASSIGNED/SUBSCRIPTION_SUCCESS audit.
+	legacyOrder := createTestBalanceHistoryOrderWithAmounts(
+		t, ctx, client, user, "sub2_legacy_refund", payment.OrderTypeSubscription, "alipay",
+		OrderStatusCompleted, 20, 20, 0, walletStatusNone, "USD", &subGroup.ID, &days,
+		base, &base, nil,
+	)
+
+	// Spoofed FAILED order whose refundReason embeds a fake priorOrder COMPLETED JSON fragment.
+	spoofedFailed := createTestBalanceHistoryOrderWithAmounts(
+		t, ctx, client, user, "sub2_failed_spoof", payment.OrderTypeSubscription, "alipay",
+		OrderStatusFailed, 35, 35, 0, walletStatusNone, "USD", &subGroup.ID, &days,
+		base.Add(time.Minute), &base, nil,
+	)
+	spoofedPlan := &RefundPlan{
+		OrderID:         spoofedFailed.ID,
+		Order:           spoofedFailed,
+		RefundAmount:    35,
+		GatewayAmount:   35,
+		refundAttemptID: "att-spoof",
+		Reason:          `{"priorOrder":{"status":"COMPLETED"}}`,
+		DeductionType:   payment.DeductionTypeNone,
+	}
+	_, err = client.PaymentOrder.UpdateOneID(spoofedFailed.ID).
+		SetStatus(OrderStatusRefunding).
+		SetRefundAttemptID("att-spoof").
+		Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, recordPreparedRefund(ctx, client, spoofedPlan))
+	_, err = client.PaymentOrder.UpdateOneID(spoofedFailed.ID).SetStatus(OrderStatusRefunded).Save(ctx)
+	require.NoError(t, err)
+
+	// Malformed & empty audit detail on another unfulfilled FAILED order must not fail SQLite/Postgres queries.
+	malformedFailed := createTestBalanceHistoryOrderWithAmounts(
+		t, ctx, client, user, "sub2_failed_malformed", payment.OrderTypeSubscription, "alipay",
+		OrderStatusFailed, 45, 45, 0, walletStatusNone, "USD", &subGroup.ID, &days,
+		base.Add(2*time.Minute), &base, nil,
+	)
+	_, err = client.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(malformedFailed.ID, 10)).
+		SetAction("REFUND_PREP:bad").
+		SetDetail("{malformed json").
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(malformedFailed.ID, 10)).
+		SetAction("REFUND_PENDING:empty").
+		SetDetail("").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// Verify regex behavior directly on serialized payloads matching Postgres production query.
+	re := regexp.MustCompile(refundAuditPriorOrderCompletedRegex)
+	legacyPlan := &RefundPlan{
+		OrderID:         legacyOrder.ID,
+		Order:           legacyOrder,
+		RefundAmount:    10,
+		GatewayAmount:   10,
+		refundAttemptID: "att-legacy",
+		Reason:          "partial refund",
+		DeductionType:   payment.DeductionTypeNone,
+	}
+	completedDetail := func() string {
+		legacyPlan.priorOrder = snapshotRefundOrder(legacyOrder)
+		legacyPlan.durablePreparation = true
+		b, marshalErr := json.Marshal(refundAttemptDetail(legacyPlan, ""))
+		require.NoError(t, marshalErr)
+		return string(b)
+	}()
+	spoofedDetail, err := json.Marshal(refundAttemptDetail(spoofedPlan, ""))
+	require.NoError(t, err)
+	require.True(t, re.MatchString(completedDetail))
+	require.False(t, re.MatchString(string(spoofedDetail)))
+	require.False(t, re.MatchString("{malformed json"))
+	require.False(t, re.MatchString(""))
+
+	svc := &adminServiceImpl{
+		entClient:      client,
+		redeemCodeRepo: &entBalanceHistoryRedeemRepo{client: client},
+	}
+
+	assertLegacyRetained := func(stage string) {
+		t.Helper()
+		for _, filter := range []string{"", RedeemTypeSubscription} {
+			items, total, totalRecharged, listErr := svc.GetUserBalanceHistory(ctx, user.ID, 1, 10, filter)
+			require.NoError(t, listErr, "stage=%s filter=%q", stage, filter)
+			require.Equal(t, int64(1), total, "stage=%s filter=%q", stage, filter)
+			require.Equal(t, 20.0, totalRecharged, "stage=%s filter=%q", stage, filter)
+			require.Len(t, items, 1, "stage=%s filter=%q", stage, filter)
+			require.Equal(t, "sub2_legacy_refund", items[0].Code, "stage=%s filter=%q", stage, filter)
+			require.NotNil(t, items[0].PaymentAmount)
+			require.Equal(t, 20.0, *items[0].PaymentAmount)
+		}
+	}
+
+	// Stage 1: before refund (COMPLETED, no completed_at, no assignment audit)
+	assertLegacyRetained("before_refund")
+
+	// Stage 2: REFUNDING with REFUND_PREP:<attemptID> written via recordPreparedRefund
+	legacyOrder, err = client.PaymentOrder.UpdateOneID(legacyOrder.ID).
+		SetStatus(OrderStatusRefunding).
+		SetRefundAttemptID("att-legacy").
+		Save(ctx)
+	require.NoError(t, err)
+	legacyPlan.Order = legacyOrder
+	legacyPlan.priorOrder = nil
+	legacyPlan.durablePreparation = false
+	// Restore prior status on snapshot source before recordPreparedRefund, matching PrepareRefund flow.
+	legacyOrderBeforeClaim := *legacyOrder
+	legacyOrderBeforeClaim.Status = OrderStatusCompleted
+	legacyPlan.Order = &legacyOrderBeforeClaim
+	require.NoError(t, recordPreparedRefund(ctx, client, legacyPlan))
+	assertLegacyRetained("refunding_prep")
+
+	// Stage 3: REFUND_PENDING with REFUND_PENDING:<attemptID>
+	_, err = client.PaymentOrder.UpdateOneID(legacyOrder.ID).
+		SetStatus(OrderStatusRefundPending).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.PaymentAuditLog.Create().
+		SetOrderID(strconv.FormatInt(legacyOrder.ID, 10)).
+		SetAction("REFUND_PENDING:att-legacy").
+		SetDetail(completedDetail).
+		Save(ctx)
+	require.NoError(t, err)
+	assertLegacyRetained("refund_pending")
+
+	// Stage 4: PARTIALLY_REFUNDED
+	_, err = client.PaymentOrder.UpdateOneID(legacyOrder.ID).
+		SetStatus(OrderStatusPartiallyRefunded).
+		SetRefundAmount(10).
+		SetSettledRefundAmount(10).
+		Save(ctx)
+	require.NoError(t, err)
+	assertLegacyRetained("partially_refunded")
+
+	// Stage 5: REFUNDED
+	_, err = client.PaymentOrder.UpdateOneID(legacyOrder.ID).
+		SetStatus(OrderStatusRefunded).
+		SetRefundAmount(20).
+		SetSettledRefundAmount(20).
+		Save(ctx)
+	require.NoError(t, err)
+	assertLegacyRetained("refunded")
+}
+
+func TestGetUserBalanceHistoryTotalRechargedRoundsSubscriptionSubCentFloatNoise(t *testing.T) {
+	client, _ := newAdminBalanceHistoryTestClient(t)
+	ctx := context.Background()
+
+	user, err := client.User.Create().
+		SetEmail("float-noise@example.com").
+		SetUsername("floatnoise").
+		SetPasswordHash("hash").
+		SetRole(RoleUser).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	subGroup, err := client.Group.Create().
+		SetName("Float Noise Group").
+		SetPlatform(PlatformAnthropic).
+		SetSubscriptionType(SubscriptionTypeSubscription).
+		SetStatus(StatusActive).
+		Save(ctx)
+	require.NoError(t, err)
+
+	ts := time.Date(2026, 6, 8, 10, 0, 0, 0, time.UTC)
+	days := 30
+	// In SQLite floating-point arithmetic, 19.99 - 19.70 yields 0.28999999999999915.
+	createTestBalanceHistoryOrderWithAmounts(
+		t, ctx, client, user, "sub2_float_noise", payment.OrderTypeSubscription, "alipay",
+		OrderStatusCompleted, 19.99, 2.0, 19.70, walletStatusCaptured, "CNY", &subGroup.ID, &days,
+		ts, &ts, &ts,
+	)
+
+	svc := &adminServiceImpl{
+		entClient:      client,
+		redeemCodeRepo: &entBalanceHistoryRedeemRepo{client: client},
+	}
+
+	_, _, totalRecharged, err := svc.GetUserBalanceHistory(ctx, user.ID, 1, 10, "")
+	require.NoError(t, err)
+	require.Equal(t, 0.29, totalRecharged)
+
+	// Sub-cent precision in redeem_codes balance entries must still be preserved.
+	_, err = client.RedeemCode.Create().
+		SetCode("BAL-MICRO").
+		SetType(RedeemTypeBalance).
+		SetValue(1.123456).
+		SetStatus(StatusUsed).
+		SetUsedBy(user.ID).
+		SetUsedAt(ts.Add(time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	_, _, totalWithMicro, err := svc.GetUserBalanceHistory(ctx, user.ID, 1, 10, "")
+	require.NoError(t, err)
+	require.Equal(t, 1.413456, totalWithMicro)
 }

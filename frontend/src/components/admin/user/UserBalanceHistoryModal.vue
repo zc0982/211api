@@ -42,7 +42,7 @@
             <template v-else>&nbsp;</template>
           </p>
           <p class="ml-4 flex-shrink-0 text-xs text-gray-500 dark:text-dark-400">
-            {{ t('admin.users.totalRecharged') }}: <span class="font-semibold text-emerald-600 dark:text-emerald-400">${{ totalRecharged.toFixed(2) }}</span>
+            {{ t('admin.users.totalRecharged') }}: <span class="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">${{ totalRecharged.toFixed(2) }}</span>
           </p>
         </div>
       </div>
@@ -109,9 +109,9 @@
           :key="`${item.type}-${item.id}`"
           class="rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-600 dark:bg-dark-800"
         >
-          <div class="flex items-start justify-between">
+          <div class="flex items-start justify-between gap-3">
             <!-- Left: type icon + description -->
-            <div class="flex items-start gap-3">
+            <div class="flex min-w-0 flex-1 items-start gap-3">
               <div
                 :class="[
                   'flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg',
@@ -120,9 +120,16 @@
               >
                 <Icon :name="getIconName(item)" size="sm" :class="getIconColor(item)" />
               </div>
-              <div>
+              <div class="min-w-0 flex-1">
                 <p class="text-sm font-medium text-gray-900 dark:text-white">
                   {{ getItemTitle(item) }}
+                </p>
+                <p
+                  v-if="hasSubscriptionPaymentAmount(item) && formatSubscriptionPlanInfo(item)"
+                  class="mt-0.5 truncate text-xs text-gray-600 dark:text-gray-300"
+                  :title="formatSubscriptionPlanInfo(item)"
+                >
+                  {{ formatSubscriptionPlanInfo(item) }}
                 </p>
                 <!-- Notes (admin adjustment reason) -->
                 <p
@@ -138,9 +145,22 @@
               </div>
             </div>
             <!-- Right: value -->
-            <div class="text-right">
-              <p :class="['text-sm font-semibold', getValueColor(item)]">
+            <div :class="['text-right', isPlainSubscriptionRedeem(item) ? 'min-w-0 max-w-[55%]' : 'flex-shrink-0']">
+              <p
+                :class="[
+                  'text-sm font-semibold tabular-nums',
+                  getValueColor(item),
+                  isPlainSubscriptionRedeem(item) ? 'break-words' : ''
+                ]"
+                :title="isPlainSubscriptionRedeem(item) ? formatValue(item) : undefined"
+              >
                 {{ formatValue(item) }}
+              </p>
+              <p
+                v-if="getSubscriptionPaymentMeta(item)"
+                class="mt-0.5 text-xs text-gray-500 dark:text-dark-400 tabular-nums"
+              >
+                {{ getSubscriptionPaymentMeta(item) }}
               </p>
               <p
                 v-if="isAdminType(item.type)"
@@ -150,7 +170,7 @@
               </p>
               <p
                 v-else-if="item.code"
-                class="ml-auto max-w-[14rem] truncate font-mono text-xs text-gray-400 dark:text-dark-500"
+                class="ml-auto max-w-full sm:max-w-[14rem] truncate font-mono text-xs text-gray-400 dark:text-dark-500"
                 :title="item.code"
               >
                 {{ item.code }}
@@ -188,6 +208,7 @@
 import { ref, computed, watch, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adminAPI, type BalanceHistoryItem } from '@/api/admin'
+import { formatOrderPaymentAmount, normalizePaymentCurrency } from '@/components/payment/currency'
 import { formatDateTime } from '@/utils/format'
 import type { AdminUser } from '@/types'
 import BaseDialog from '@/components/common/BaseDialog.vue'
@@ -353,19 +374,50 @@ const getItemTitle = (item: BalanceHistoryItem) => {
   }
 }
 
+// Helper: check if subscription payment order has concrete amount fields
+const hasSubscriptionPaymentAmount = (item: BalanceHistoryItem) =>
+  isSubscriptionType(item.type) && typeof item.amount === 'number' && Number.isFinite(item.amount)
+
+const isPlainSubscriptionRedeem = (item: BalanceHistoryItem) =>
+  isSubscriptionType(item.type) && !hasSubscriptionPaymentAmount(item)
+
+const formatSubscriptionPlanInfo = (item: BalanceHistoryItem) => {
+  const days = item.validity_days || Math.round(item.value)
+  const groupName = item.group?.name || ''
+  if (days !== 0) {
+    return groupName ? `${days}d - ${groupName}` : `${days}d`
+  }
+  return groupName
+}
+
+const getSubscriptionPaymentMeta = (item: BalanceHistoryItem): string => {
+  if (!hasSubscriptionPaymentAmount(item)) return ''
+  const amount = item.amount as number
+  const payAmount = typeof item.pay_amount === 'number' && Number.isFinite(item.pay_amount) ? item.pay_amount : 0
+  const balanceAmount = typeof item.balance_amount === 'number' && Number.isFinite(item.balance_amount) ? item.balance_amount : 0
+  const currency = item.currency ? normalizePaymentCurrency(item.currency) : 'USD'
+
+  const parts: string[] = []
+  if (payAmount > 0 && (balanceAmount > 0 || currency !== 'USD' || Math.abs(payAmount - amount) > 0.0001)) {
+    parts.push(`${t('payment.orders.payAmount')} ${formatOrderPaymentAmount(payAmount, currency)}`)
+  }
+  if (balanceAmount > 0) {
+    parts.push(t('payment.wallet.amountCaptured', { amount: `$${balanceAmount.toFixed(2)}` }))
+  }
+  return parts.join(' · ')
+}
+
 // Format display value
 const formatValue = (item: BalanceHistoryItem) => {
+  if (hasSubscriptionPaymentAmount(item)) {
+    return `$${(item.amount as number).toFixed(2)}`
+  }
+  if (isSubscriptionType(item.type)) {
+    return formatSubscriptionPlanInfo(item) || '-'
+  }
   if (isBalanceType(item.type)) {
     const sign = item.value >= 0 ? '+' : ''
     return `${sign}$${item.value.toFixed(2)}`
-  }
-  if (isSubscriptionType(item.type)) {
-    const days = item.validity_days || Math.round(item.value)
-    const groupName = item.group?.name || ''
-    if (days !== 0) {
-      return groupName ? `${days}d - ${groupName}` : `${days}d`
-    }
-    return groupName || '-'
   }
   // concurrency types
   const sign = item.value >= 0 ? '+' : ''

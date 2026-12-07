@@ -642,9 +642,21 @@ func RedeemCodeFromServiceAdmin(rc *service.RedeemCode) *AdminRedeemCode {
 		return nil
 	}
 	return &AdminRedeemCode{
-		RedeemCode: redeemCodeFromServiceBase(rc),
-		Notes:      rc.Notes,
+		RedeemCode:    redeemCodeFromServiceBase(rc),
+		Notes:         rc.Notes,
+		Amount:        cloneFloat64Ptr(rc.PaymentAmount),
+		PayAmount:     cloneFloat64Ptr(rc.PaymentPayAmount),
+		BalanceAmount: cloneFloat64Ptr(rc.PaymentBalanceAmount),
+		Currency:      rc.PaymentCurrency,
 	}
+}
+
+func cloneFloat64Ptr(v *float64) *float64 {
+	if v == nil {
+		return nil
+	}
+	copied := *v
+	return &copied
 }
 
 func redeemCodeFromServiceBase(rc *service.RedeemCode) RedeemCode {

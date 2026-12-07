@@ -542,7 +542,11 @@ type RedeemCode struct {
 type AdminRedeemCode struct {
 	RedeemCode
 
-	Notes string `json:"notes"`
+	Notes         string   `json:"notes"`
+	Amount        *float64 `json:"amount,omitempty"`
+	PayAmount     *float64 `json:"pay_amount,omitempty"`
+	BalanceAmount *float64 `json:"balance_amount,omitempty"`
+	Currency      string   `json:"currency,omitempty"`
 }
 
 type NullableTimeField struct {
