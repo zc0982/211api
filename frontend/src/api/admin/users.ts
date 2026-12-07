@@ -292,6 +292,10 @@ export interface BalanceHistoryItem {
   group_id: number | null
   validity_days: number
   notes: string
+  amount?: number
+  pay_amount?: number
+  balance_amount?: number
+  currency?: string
   user?: { id: number; email: string } | null
   group?: { id: number; name: string } | null
 }

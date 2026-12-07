@@ -41,6 +41,7 @@ func snapshotRefundOrigin(p *RefundPlan) refundAttemptOrigin {
 }
 
 type refundOrderSnapshot struct {
+	// Status 保持为首字段，供 admin_user.go 识别历史旧订阅单退款前的 COMPLETED 状态快照。
 	Status       string     `json:"status"`
 	RefundAmount float64    `json:"refundAmount"`
 	RefundReason *string    `json:"refundReason,omitempty"`
