@@ -220,4 +220,32 @@ describe('orders table (console v3)', () => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: width })
     }
   })
+
+  it('ignores stale response resolving after switching order_type to subscription', async () => {
+    let resolvePage4!: (value: unknown) => void
+    let resolveSub!: (value: unknown) => void
+    api.getMyOrders
+      .mockResolvedValueOnce({ data: { items: [order({ id: 1, out_trade_no: 'init' })], total: 100 } })
+      .mockImplementationOnce(() => new Promise((r) => { resolvePage4 = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSub = r }))
+
+    const wrapper = await mountOrders()
+    wrapper.getComponent(Pagination).vm.$emit('update:page', 4)
+    await flushPromises()
+
+    const select = wrapper.getComponent(Select)
+    await select.get('button').trigger('click')
+    await select.findAll('[role="option"]').find(option => option.text() === 'payment.console.typeSubscription')!.trigger('click')
+    await flushPromises()
+
+    resolvePage4({ data: { items: [order({ id: 2, out_trade_no: 'stale-page4' })], total: 999 } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('stale-page4')
+
+    resolveSub({ data: { items: [order({ id: 3, out_trade_no: 'sub-current', order_type: 'subscription' })], total: 1 } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('sub-current')
+    expect(wrapper.text()).not.toContain('stale-page4')
+    expect(wrapper.getComponent(Pagination).props('total')).toBe(1)
+  })
 })

@@ -7,9 +7,9 @@
           <div class="flex-1 sm:max-w-64">
             <input v-model="orderSearch" type="text" :placeholder="t('payment.admin.searchOrders')" class="input" @input="debounceLoadOrders" />
           </div>
-          <Select v-model="orderFilters.status" :options="statusFilterOptions" class="w-36" @change="loadOrders" />
-          <Select v-model="orderFilters.payment_type" :options="paymentTypeFilterOptions" class="w-40" @change="loadOrders" />
-          <Select v-model="orderFilters.order_type" :options="orderTypeFilterOptions" class="w-36" @change="loadOrders" />
+          <Select v-model="orderFilters.status" :options="statusFilterOptions" class="w-36" @change="handleFilterChange" />
+          <Select v-model="orderFilters.payment_type" :options="paymentTypeFilterOptions" class="w-40" @change="handleFilterChange" />
+          <Select v-model="orderFilters.order_type" :options="orderTypeFilterOptions" class="w-36" @change="handleFilterChange" />
           <div class="flex flex-1 flex-wrap items-center justify-end gap-2">
             <button @click="loadOrders" :disabled="ordersLoading" class="btn btn-secondary" :title="t('common.refresh')">
               <Icon name="refresh" size="md" :class="ordersLoading ? 'animate-spin' : ''" />
@@ -134,7 +134,7 @@
 
 <script setup lang="ts">
 import { usePaymentWalletLabels } from '@/components/payment/usePaymentWalletLabels'
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { adminPaymentAPI, type RefundReconciliation, type RefundReconciliationRequest } from '@/api/admin/payment'
@@ -191,12 +191,38 @@ const orderAuditLogs = ref<AuditLog[]>([])
 const creditedAmountSymbol = currencySymbol('USD')
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+let ordersRequestVersion = 0
+
+function cancelPendingSearch() {
+  if (debounceTimer) {
+    clearTimeout(debounceTimer)
+    debounceTimer = null
+  }
+}
+
+onUnmounted(() => {
+  cancelPendingSearch()
+  ordersRequestVersion++
+})
+
 function debounceLoadOrders() {
-  if (debounceTimer) clearTimeout(debounceTimer)
-  debounceTimer = setTimeout(() => loadOrders(), 300)
+  cancelPendingSearch()
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null
+    orderPagination.page = 1
+    loadOrders()
+  }, 300)
+}
+
+function handleFilterChange() {
+  cancelPendingSearch()
+  orderPagination.page = 1
+  loadOrders()
 }
 
 async function loadOrders() {
+  cancelPendingSearch()
+  const version = ++ordersRequestVersion
   ordersLoading.value = true
   try {
     const res = await adminPaymentAPI.getOrders({
@@ -204,11 +230,15 @@ async function loadOrders() {
       keyword: orderSearch.value || undefined, status: orderFilters.status || undefined,
       payment_type: orderFilters.payment_type || undefined, order_type: orderFilters.order_type || undefined,
     })
+    if (version !== ordersRequestVersion) return
     orders.value = res.data.items || []
     orderPagination.total = res.data.total || 0
   } catch (err: unknown) {
+    if (version !== ordersRequestVersion) return
     appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
-  } finally { ordersLoading.value = false }
+  } finally {
+    if (version === ordersRequestVersion) ordersLoading.value = false
+  }
 }
 
 function handleOrderPageChange(page: number) { orderPagination.page = page; loadOrders() }

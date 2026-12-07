@@ -85,6 +85,18 @@
         </svg>
       </div>
 
+      <!-- Error state -->
+      <div v-else-if="loadError" class="space-y-2 py-8 text-center" role="alert">
+        <p class="text-sm text-red-600 dark:text-red-400">{{ t('admin.users.failedToLoadBalanceHistory') }}</p>
+        <button
+          type="button"
+          class="btn btn-secondary px-3 py-1 text-xs"
+          @click="loadHistory(currentPage)"
+        >
+          {{ t('common.refresh') }}
+        </button>
+      </div>
+
       <!-- Empty state -->
       <div v-else-if="history.length === 0" class="py-8 text-center">
         <p class="text-sm text-gray-500">{{ t('admin.users.noBalanceHistory') }}</p>
@@ -94,7 +106,7 @@
       <div v-else class="max-h-[28rem] space-y-3 overflow-y-auto">
         <div
           v-for="item in history"
-          :key="item.id"
+          :key="`${item.type}-${item.id}`"
           class="rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-600 dark:bg-dark-800"
         >
           <div class="flex items-start justify-between">
@@ -137,10 +149,11 @@
                 {{ t('redeem.adminAdjustment') }}
               </p>
               <p
-                v-else
-                class="font-mono text-xs text-gray-400 dark:text-dark-500"
+                v-else-if="item.code"
+                class="ml-auto max-w-[14rem] truncate font-mono text-xs text-gray-400 dark:text-dark-500"
+                :title="item.code"
               >
-                {{ item.code.slice(0, 8) }}...
+                {{ item.code }}
               </p>
             </div>
           </div>
@@ -148,7 +161,7 @@
       </div>
 
       <!-- Pagination -->
-      <div v-if="totalPages > 1" class="flex items-center justify-center gap-2 pt-2">
+      <div v-if="!loadError && totalPages > 1" class="flex items-center justify-center gap-2 pt-2">
         <button
           :disabled="currentPage <= 1"
           class="btn btn-secondary px-3 py-1 text-sm"
@@ -187,6 +200,7 @@ const { t } = useI18n()
 
 const history = ref<BalanceHistoryItem[]>([])
 const loading = ref(false)
+const loadError = ref(false)
 const currentPage = ref(1)
 const total = ref(0)
 const totalRecharged = ref(0)
@@ -210,19 +224,35 @@ const typeOptions = computed(() => [
   { value: 'subscription', label: t('admin.users.typeSubscription') }
 ])
 
-// Watch modal open
-watch(() => props.show, (v) => {
-  requestVersion++
-  if (v && props.user) {
-    typeFilter.value = ''
-    loadHistory(1)
+const resetHistoryState = (clearTotalRecharged: boolean) => {
+  history.value = []
+  total.value = 0
+  currentPage.value = 1
+  loadError.value = false
+  if (clearTotalRecharged) {
+    totalRecharged.value = 0
   }
-})
+}
+
+// Watch modal open or user switch
+watch(
+  () => [props.show, props.user?.id] as const,
+  ([show, userId]) => {
+    requestVersion++
+    loading.value = false
+    resetHistoryState(true)
+    if (show && userId) {
+      typeFilter.value = ''
+      loadHistory(1)
+    }
+  }
+)
 
 const loadHistory = async (page: number) => {
   if (!props.user) return
   const version = ++requestVersion
   loading.value = true
+  loadError.value = false
   currentPage.value = page
   try {
     const res = await adminAPI.users.getUserBalanceHistory(
@@ -237,6 +267,9 @@ const loadHistory = async (page: number) => {
     totalRecharged.value = res.total_recharged || 0
   } catch (error) {
     if (version !== requestVersion) return
+    history.value = []
+    total.value = 0
+    loadError.value = true
     console.error('Failed to load balance history:', error)
   } finally {
     if (version === requestVersion) loading.value = false
@@ -329,7 +362,10 @@ const formatValue = (item: BalanceHistoryItem) => {
   if (isSubscriptionType(item.type)) {
     const days = item.validity_days || Math.round(item.value)
     const groupName = item.group?.name || ''
-    return groupName ? `${days}d - ${groupName}` : `${days}d`
+    if (days !== 0) {
+      return groupName ? `${days}d - ${groupName}` : `${days}d`
+    }
+    return groupName || '-'
   }
   // concurrency types
   const sign = item.value >= 0 ? '+' : ''

@@ -262,6 +262,7 @@ const appStore = useAppStore()
 const loading = ref(false)
 const loadError = ref(false)
 const actionLoading = ref(false)
+let ordersRequestVersion = 0
 const orders = ref<PaymentOrder[]>([])
 const refundEligibleProviders = ref<Set<string>>(new Set())
 const currentFilter = ref('')
@@ -306,6 +307,7 @@ async function copyOrderNo(orderNo: string) {
 }
 
 async function fetchOrders() {
+  const version = ++ordersRequestVersion
   loading.value = true
   try {
     const res = await paymentAPI.getMyOrders({
@@ -314,14 +316,16 @@ async function fetchOrders() {
       status: currentFilter.value || undefined,
       ...(currentType.value ? { order_type: currentType.value } : {}),
     })
+    if (version !== ordersRequestVersion) return
     orders.value = res.data.items || []
     pagination.total = res.data.total || 0
     loadError.value = false
   } catch (err: unknown) {
+    if (version !== ordersRequestVersion) return
     loadError.value = true
     appStore.showError(extractI18nErrorMessage(err, t, 'payment.errors', t('common.error')))
   } finally {
-    loading.value = false
+    if (version === ordersRequestVersion) loading.value = false
   }
 }
 
@@ -403,6 +407,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  ordersRequestVersion++
   filterResizeObserver?.disconnect()
   window.clearTimeout(copiedOrderTimer)
 })

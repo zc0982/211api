@@ -10,13 +10,23 @@ import (
 	"strings"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/ent/authidentity"
 	"github.com/Wei-Shaw/sub2api/ent/authidentitychannel"
+	"github.com/Wei-Shaw/sub2api/ent/group"
+	"github.com/Wei-Shaw/sub2api/ent/paymentauditlog"
+	"github.com/Wei-Shaw/sub2api/ent/paymentorder"
+	"github.com/Wei-Shaw/sub2api/ent/predicate"
+	"github.com/Wei-Shaw/sub2api/ent/schema/mixins"
+	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/pagination"
 )
+
+const paymentSubscriptionHistoryIDOffset int64 = 1_000_000_000_000
 
 // User management implementations
 func (s *adminServiceImpl) ListUsers(ctx context.Context, page, pageSize int, filters UserListFilters, sortBy, sortOrder string) ([]User, int64, error) {
@@ -726,6 +736,10 @@ func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int
 		return codes, total, totalRecharged, nil
 	}
 
+	if codeType == RedeemTypeSubscription {
+		return s.getSubscriptionUserBalanceHistory(ctx, userID, params)
+	}
+
 	if codeType == "" {
 		return s.getAllUserBalanceHistory(ctx, userID, params)
 	}
@@ -743,13 +757,38 @@ func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int
 	return codes, total, totalRecharged, nil
 }
 
-func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, float64, error) {
+func balanceHistoryMergeNeeded(params pagination.PaginationParams) int {
 	needed := params.Offset() + params.Limit()
 	if needed < params.Limit() {
 		needed = params.Limit()
 	}
+	return needed
+}
 
-	redeemCodes, redeemTotal, err := s.listRedeemBalanceHistoryForMerge(ctx, userID, needed)
+func (s *adminServiceImpl) getSubscriptionUserBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, float64, error) {
+	needed := balanceHistoryMergeNeeded(params)
+
+	redeemCodes, redeemTotal, err := s.listRedeemBalanceHistoryForMerge(ctx, userID, RedeemTypeSubscription, needed)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	paymentSubCodes, paymentSubTotal, err := s.listPaymentSubscriptionHistoryForMerge(ctx, userID, needed)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	codes := mergeBalanceHistorySources(params, redeemCodes, paymentSubCodes)
+
+	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	return codes, redeemTotal + paymentSubTotal, totalRecharged, nil
+}
+
+func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, float64, error) {
+	needed := balanceHistoryMergeNeeded(params)
+
+	redeemCodes, redeemTotal, err := s.listRedeemBalanceHistoryForMerge(ctx, userID, "", needed)
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -757,18 +796,27 @@ func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID 
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	codes := mergeBalanceHistoryCodes(redeemCodes, affiliateCodes, params)
+	paymentSubCodes, paymentSubTotal, err := s.listPaymentSubscriptionHistoryForMerge(ctx, userID, needed)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	codes := mergeBalanceHistorySources(params, redeemCodes, affiliateCodes, paymentSubCodes)
 
 	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return codes, redeemTotal + affiliateTotal, totalRecharged, nil
+	return codes, redeemTotal + affiliateTotal + paymentSubTotal, totalRecharged, nil
 }
 
-func (s *adminServiceImpl) listRedeemBalanceHistoryForMerge(ctx context.Context, userID int64, needed int) ([]RedeemCode, int64, error) {
+func collectBalanceHistoryForMerge(needed int, fetch func(pagination.PaginationParams) ([]RedeemCode, int64, error)) ([]RedeemCode, int64, error) {
 	if needed <= 0 {
 		return nil, 0, nil
+	}
+
+	batchSize := needed
+	if batchSize > 1000 {
+		batchSize = 1000
 	}
 
 	var (
@@ -776,37 +824,8 @@ func (s *adminServiceImpl) listRedeemBalanceHistoryForMerge(ctx context.Context,
 		total int64
 	)
 	for page := 1; len(out) < needed; page++ {
-		params := pagination.PaginationParams{Page: page, PageSize: 1000}
-		codes, result, err := s.redeemCodeRepo.ListByUserPaginated(ctx, userID, params, "")
-		if err != nil {
-			return nil, 0, err
-		}
-		if result != nil {
-			total = result.Total
-		}
-		out = append(out, codes...)
-		if len(codes) < params.Limit() || int64(len(out)) >= total {
-			break
-		}
-	}
-	if len(out) > needed {
-		out = out[:needed]
-	}
-	return out, total, nil
-}
-
-func (s *adminServiceImpl) listAffiliateBalanceHistoryForMerge(ctx context.Context, userID int64, needed int) ([]RedeemCode, int64, error) {
-	if needed <= 0 {
-		return nil, 0, nil
-	}
-
-	var (
-		out   []RedeemCode
-		total int64
-	)
-	for page := 1; len(out) < needed; page++ {
-		params := pagination.PaginationParams{Page: page, PageSize: 1000}
-		codes, currentTotal, err := s.listAffiliateBalanceHistory(ctx, userID, params)
+		params := pagination.PaginationParams{Page: page, PageSize: batchSize}
+		codes, currentTotal, err := fetch(params)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -822,21 +841,199 @@ func (s *adminServiceImpl) listAffiliateBalanceHistoryForMerge(ctx context.Conte
 	return out, total, nil
 }
 
+func (s *adminServiceImpl) listRedeemBalanceHistoryForMerge(ctx context.Context, userID int64, codeType string, needed int) ([]RedeemCode, int64, error) {
+	return collectBalanceHistoryForMerge(needed, func(params pagination.PaginationParams) ([]RedeemCode, int64, error) {
+		codes, result, err := s.redeemCodeRepo.ListByUserPaginated(ctx, userID, params, codeType)
+		if err != nil {
+			return nil, 0, err
+		}
+		var total int64
+		if result != nil {
+			total = result.Total
+		}
+		return codes, total, nil
+	})
+}
+
+func (s *adminServiceImpl) listAffiliateBalanceHistoryForMerge(ctx context.Context, userID int64, needed int) ([]RedeemCode, int64, error) {
+	return collectBalanceHistoryForMerge(needed, func(params pagination.PaginationParams) ([]RedeemCode, int64, error) {
+		return s.listAffiliateBalanceHistory(ctx, userID, params)
+	})
+}
+
+func (s *adminServiceImpl) listPaymentSubscriptionHistoryForMerge(ctx context.Context, userID int64, needed int) ([]RedeemCode, int64, error) {
+	return collectBalanceHistoryForMerge(needed, func(params pagination.PaginationParams) ([]RedeemCode, int64, error) {
+		return s.listPaymentSubscriptionHistory(ctx, userID, params)
+	})
+}
+
+func paymentOrderHasSubscriptionAssignmentAudit() predicate.PaymentOrder {
+	return predicate.PaymentOrder(func(s *entsql.Selector) {
+		d := entsql.Dialect(s.Dialect())
+		auditTable := d.Table(paymentauditlog.Table)
+		sub := d.SelectExpr(entsql.Expr("1")).
+			From(auditTable).
+			Where(entsql.And(
+				entsql.P(func(b *entsql.Builder) {
+					b.WriteString(auditTable.C(paymentauditlog.FieldOrderID))
+					b.WriteString(" = CAST(")
+					b.WriteString(s.C(paymentorder.FieldID))
+					b.WriteString(" AS TEXT)")
+				}),
+				entsql.In(auditTable.C(paymentauditlog.FieldAction), "SUBSCRIPTION_ASSIGNED", "SUBSCRIPTION_SUCCESS"),
+			))
+		s.Where(entsql.Exists(sub))
+	})
+}
+
+func buildFulfilledPaymentSubscriptionPredicates(userID int64) []predicate.PaymentOrder {
+	return []predicate.PaymentOrder{
+		paymentorder.UserIDEQ(userID),
+		paymentorder.OrderTypeEQ(payment.OrderTypeSubscription),
+		paymentorder.Or(
+			paymentorder.CompletedAtNotNil(),
+			paymentorder.StatusEQ(OrderStatusCompleted),
+			paymentorder.BalanceStatusEQ(walletStatusCaptured),
+			paymentOrderHasSubscriptionAssignmentAudit(),
+		),
+	}
+}
+
+func (s *adminServiceImpl) listPaymentSubscriptionHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, error) {
+	if s == nil || s.entClient == nil || userID <= 0 {
+		return nil, 0, nil
+	}
+
+	q := s.entClient.PaymentOrder.Query().Where(buildFulfilledPaymentSubscriptionPredicates(userID)...)
+
+	total, err := q.Clone().Count(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return []RedeemCode{}, 0, nil
+	}
+
+	orders, err := q.
+		Order(func(sel *entsql.Selector) {
+			sel.OrderExpr(entsql.Expr("COALESCE(" + sel.C(paymentorder.FieldCompletedAt) + ", " + sel.C(paymentorder.FieldPaidAt) + ", " + sel.C(paymentorder.FieldCreatedAt) + ") DESC"))
+			sel.OrderBy(entsql.Desc(sel.C(paymentorder.FieldID)))
+		}).
+		Offset(params.Offset()).
+		Limit(params.Limit()).
+		All(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	groupIDs := make([]int64, 0, len(orders))
+	seenGroupIDs := make(map[int64]struct{}, len(orders))
+	for _, o := range orders {
+		if o.SubscriptionGroupID == nil {
+			continue
+		}
+		gid := *o.SubscriptionGroupID
+		if _, ok := seenGroupIDs[gid]; ok {
+			continue
+		}
+		seenGroupIDs[gid] = struct{}{}
+		groupIDs = append(groupIDs, gid)
+	}
+
+	groupsByID := make(map[int64]*Group, len(groupIDs))
+	if len(groupIDs) > 0 {
+		groups, err := s.entClient.Group.Query().
+			Where(group.IDIn(groupIDs...)).
+			All(mixins.SkipSoftDelete(ctx))
+		if err != nil {
+			return nil, 0, err
+		}
+		for _, g := range groups {
+			groupsByID[g.ID] = paymentSubscriptionGroupToService(g)
+		}
+	}
+
+	codes := make([]RedeemCode, 0, len(orders))
+	for _, o := range orders {
+		usedBy := userID
+		usedAt := paymentSubscriptionOrderHistoryTime(o)
+		days := 0
+		if o.SubscriptionDays != nil {
+			days = *o.SubscriptionDays
+		}
+		var groupID *int64
+		var grp *Group
+		if o.SubscriptionGroupID != nil {
+			gid := *o.SubscriptionGroupID
+			groupID = &gid
+			grp = groupsByID[gid]
+		}
+		code := firstNonEmpty(strings.TrimSpace(o.OutTradeNo), strings.TrimSpace(o.RechargeCode), fmt.Sprintf("PAY-%d", o.ID))
+		codes = append(codes, RedeemCode{
+			ID:           -(paymentSubscriptionHistoryIDOffset + o.ID),
+			Code:         code,
+			Type:         RedeemTypeSubscription,
+			Value:        float64(days),
+			Status:       StatusUsed,
+			UsedBy:       &usedBy,
+			UsedAt:       &usedAt,
+			CreatedAt:    o.CreatedAt,
+			GroupID:      groupID,
+			ValidityDays: days,
+			Group:        grp,
+		})
+	}
+
+	return codes, int64(total), nil
+}
+
+func paymentSubscriptionOrderHistoryTime(o *dbent.PaymentOrder) time.Time {
+	if o == nil {
+		return time.Time{}
+	}
+	if o.CompletedAt != nil {
+		return *o.CompletedAt
+	}
+	if o.PaidAt != nil {
+		return *o.PaidAt
+	}
+	return o.CreatedAt
+}
+
+func paymentSubscriptionGroupToService(g *dbent.Group) *Group {
+	if g == nil {
+		return nil
+	}
+	var description string
+	if g.Description != nil {
+		description = *g.Description
+	}
+	return &Group{
+		ID:               g.ID,
+		Name:             g.Name,
+		Description:      description,
+		I18n:             g.I18n,
+		Platform:         g.Platform,
+		RateMultiplier:   g.RateMultiplier,
+		IsExclusive:      g.IsExclusive,
+		Status:           g.Status,
+		Hydrated:         true,
+		SubscriptionType: g.SubscriptionType,
+		DailyLimitUSD:    g.DailyLimitUsd,
+		WeeklyLimitUSD:   g.WeeklyLimitUsd,
+		MonthlyLimitUSD:  g.MonthlyLimitUsd,
+		CreatedAt:        g.CreatedAt,
+		UpdatedAt:        g.UpdatedAt,
+	}
+}
+
 func (s *adminServiceImpl) listAffiliateBalanceHistory(ctx context.Context, userID int64, params pagination.PaginationParams) ([]RedeemCode, int64, error) {
 	if s == nil || s.entClient == nil || userID <= 0 {
 		return nil, 0, nil
 	}
 
-	rows, err := s.entClient.QueryContext(ctx, `
-SELECT id,
-       amount::double precision,
-       created_at
-FROM user_affiliate_ledger
-WHERE user_id = $1
-  AND action = 'transfer'
-ORDER BY created_at DESC, id DESC
-OFFSET $2
-LIMIT $3`, userID, params.Offset(), params.Limit())
+	query, args := buildAffiliateBalanceHistoryQuery(s.entClient, userID, params)
+	rows, err := s.entClient.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -874,12 +1071,44 @@ LIMIT $3`, userID, params.Offset(), params.Limit())
 	return codes, total, nil
 }
 
+func buildAffiliateBalanceHistoryQuery(client *dbent.Client, userID int64, params pagination.PaginationParams) (string, []any) {
+	if client != nil && client.Driver() != nil && client.Driver().Dialect() == dialect.SQLite {
+		return `
+SELECT id,
+       CAST(amount AS REAL),
+       created_at
+FROM user_affiliate_ledger
+WHERE user_id = ?
+  AND action = 'transfer'
+ORDER BY created_at DESC, id DESC
+LIMIT ? OFFSET ?`, []any{userID, params.Limit(), params.Offset()}
+	}
+	return `
+SELECT id,
+       amount::double precision,
+       created_at
+FROM user_affiliate_ledger
+WHERE user_id = $1
+  AND action = 'transfer'
+ORDER BY created_at DESC, id DESC
+OFFSET $2
+LIMIT $3`, []any{userID, params.Offset(), params.Limit()}
+}
+
 func countAffiliateBalanceHistory(ctx context.Context, client *dbent.Client, userID int64) (int64, error) {
-	rows, err := client.QueryContext(ctx, `
+	query := `
 SELECT COUNT(*)
 FROM user_affiliate_ledger
 WHERE user_id = $1
-  AND action = 'transfer'`, userID)
+  AND action = 'transfer'`
+	if client != nil && client.Driver() != nil && client.Driver().Dialect() == dialect.SQLite {
+		query = `
+SELECT COUNT(*)
+FROM user_affiliate_ledger
+WHERE user_id = ?
+  AND action = 'transfer'`
+	}
+	rows, err := client.QueryContext(ctx, query, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -901,9 +1130,20 @@ WHERE user_id = $1
 }
 
 func mergeBalanceHistoryCodes(redeemCodes, affiliateCodes []RedeemCode, params pagination.PaginationParams) []RedeemCode {
-	combined := append(append([]RedeemCode{}, redeemCodes...), affiliateCodes...)
+	return mergeBalanceHistorySources(params, redeemCodes, affiliateCodes)
+}
+
+func mergeBalanceHistorySources(params pagination.PaginationParams, sources ...[]RedeemCode) []RedeemCode {
+	totalLen := 0
+	for _, src := range sources {
+		totalLen += len(src)
+	}
+	combined := make([]RedeemCode, 0, totalLen)
+	for _, src := range sources {
+		combined = append(combined, src...)
+	}
 	sort.SliceStable(combined, func(i, j int) bool {
-		return redeemCodeHistoryTime(combined[i]).After(redeemCodeHistoryTime(combined[j]))
+		return balanceHistoryComesBefore(combined[i], combined[j])
 	})
 	offset := params.Offset()
 	if offset >= len(combined) {
@@ -914,6 +1154,33 @@ func mergeBalanceHistoryCodes(redeemCodes, affiliateCodes []RedeemCode, params p
 		end = len(combined)
 	}
 	return combined[offset:end]
+}
+
+func balanceHistorySortKey(code RedeemCode) (int, int64) {
+	switch {
+	case code.ID > 0:
+		return 0, code.ID
+	case code.ID < 0 && code.ID > -paymentSubscriptionHistoryIDOffset:
+		return 1, -code.ID
+	case code.ID <= -paymentSubscriptionHistoryIDOffset:
+		return 2, -code.ID - paymentSubscriptionHistoryIDOffset
+	default:
+		return 3, 0
+	}
+}
+
+func balanceHistoryComesBefore(a, b RedeemCode) bool {
+	ta := redeemCodeHistoryTime(a)
+	tb := redeemCodeHistoryTime(b)
+	if !ta.Equal(tb) {
+		return ta.After(tb)
+	}
+	rankA, origA := balanceHistorySortKey(a)
+	rankB, origB := balanceHistorySortKey(b)
+	if rankA != rankB {
+		return rankA < rankB
+	}
+	return origA > origB
 }
 
 func redeemCodeHistoryTime(code RedeemCode) time.Time {
