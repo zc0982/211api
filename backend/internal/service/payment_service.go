@@ -39,6 +39,7 @@ const (
 const (
 	// defaultMaxPendingOrders and defaultOrderTimeoutMin are defined in
 	// payment_config_service.go alongside other payment configuration defaults.
+	// paymentGraceMinutes defines the wallet recovery window after a mixed order closes.
 	paymentGraceMinutes = 5
 
 	defaultPageSize    = 20

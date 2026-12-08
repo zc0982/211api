@@ -29,8 +29,17 @@ const (
 	checkPaidResultAlreadyPaid = "already_paid"
 	checkPaidResultCancelled   = "cancelled"
 	checkPaidResultUnpaid      = "unpaid"
+	// checkPaidResultQueryFailed means the upstream status is unknown: the
+	// order may already be paid, so expiry must not close it yet.
+	checkPaidResultQueryFailed = "query_failed"
 
 	pendingPaymentReconcileLimit = 20
+
+	// paymentExpiryQueryRetryWindow bounds how long the expiry job keeps a
+	// timed-out order pending while the upstream status query keeps failing.
+	// After it the order expires anyway; a late success webhook still
+	// recovers it.
+	paymentExpiryQueryRetryWindow = time.Hour
 )
 
 type checkPaidOptions struct {
@@ -171,6 +180,9 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 		if o.BalanceStatus == walletStatusFrozen && outcome != checkPaidResultUnpaid {
 			return "", infraerrors.ServiceUnavailable("PAYMENT_STATUS_UNCONFIRMED", "could not confirm that the gateway order is unpaid")
 		}
+		if outcome == checkPaidResultQueryFailed && fs == OrderStatusExpired && s.walletNow().Sub(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
+			return checkPaidResultQueryFailed, nil
+		}
 	}
 	c, err := s.closePaymentOrder(ctx, o, fs)
 	if err != nil {
@@ -235,7 +247,7 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 			return ""
 		}
 		slog.Warn("query upstream failed", "orderID", o.ID, "error", err)
-		return ""
+		return checkPaidResultQueryFailed
 	}
 	if resp == nil {
 		slog.Warn("query upstream returned nil response", "orderID", o.ID)
@@ -470,6 +482,10 @@ func (s *PaymentService) ExpireTimedOutOrders(ctx context.Context) (int, error) 
 		outcome, _ := s.cancelCore(ctx, o, OrderStatusExpired, "system", "order expired")
 		if outcome == checkPaidResultAlreadyPaid {
 			slog.Info("order was paid during expiry", "orderID", o.ID)
+			continue
+		}
+		if outcome == checkPaidResultQueryFailed {
+			slog.Warn("upstream query failed, keeping order pending for the next expiry run", "orderID", o.ID)
 			continue
 		}
 		if outcome != "" {
