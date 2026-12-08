@@ -179,17 +179,17 @@ func expectedNotificationProviderKey(registry *payment.Registry, orderPaymentTyp
 func (s *PaymentService) toPaid(ctx context.Context, o *dbent.PaymentOrder, tradeNo string, paid float64, pk string) error {
 	previousStatus := o.Status
 	now := s.walletNow()
-	grace := now.Add(-paymentGraceMinutes * time.Minute)
+	// A verified success notification means the money has already moved, so
+	// non-released expired/cancelled orders are recovered regardless of age.
+	// Released mixed wallet orders stay bounded by WalletRecoveryDeadline.
 	c, err := s.entClient.PaymentOrder.Update().Where(
 		paymentorder.IDEQ(o.ID),
 		paymentorder.PaymentTypeNEQ(subscriptionWalletMethod),
 		paymentorder.Or(
 			paymentorder.StatusEQ(OrderStatusPending),
-			paymentorder.And(paymentorder.StatusEQ(OrderStatusCancelled), paymentorder.BalanceStatusNEQ(walletStatusReleased)),
 			paymentorder.And(
-				paymentorder.StatusEQ(OrderStatusExpired),
+				paymentorder.StatusIn(OrderStatusCancelled, OrderStatusExpired),
 				paymentorder.BalanceStatusNEQ(walletStatusReleased),
-				paymentorder.UpdatedAtGTE(grace),
 			),
 			paymentorder.And(
 				paymentorder.StatusIn(OrderStatusCancelled, OrderStatusExpired, OrderStatusFailed),
@@ -255,18 +255,6 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentO
 		return s.executeFulfillment(ctx, o.ID)
 	case OrderStatusPaid, OrderStatusRecharging:
 		return s.executeFulfillment(ctx, o.ID)
-	case OrderStatusExpired:
-		slog.Warn("webhook payment success for expired order beyond grace period",
-			"orderID", o.ID,
-			"status", cur.Status,
-			"updatedAt", cur.UpdatedAt,
-		)
-		s.writeAuditLog(ctx, o.ID, "PAYMENT_AFTER_EXPIRY", "system", map[string]any{
-			"status":    cur.Status,
-			"updatedAt": cur.UpdatedAt,
-			"reason":    "payment arrived after expiry grace period",
-		})
-		return nil
 	default:
 		return nil
 	}
