@@ -222,3 +222,62 @@ func TestOpenAICreditsScheduling_PreservesOtherWindowThreshold(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAICreditsScheduling_PerWindowResetDisabledWithCredits(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		disabledWindow string
+		enabledWindow  string
+	}{
+		{name: "5h_reset_disabled", disabledWindow: "5h", enabledWindow: "7d"},
+		{name: "7d_reset_disabled", disabledWindow: "7d", enabledWindow: "5h"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			disabledKey := OpenAIAutoResetCredit5hDisabledExtraKey
+			enabledThresholdKey := OpenAIAutoResetCredit7dThresholdExtraKey
+			if tc.disabledWindow == "7d" {
+				disabledKey = OpenAIAutoResetCredit7dDisabledExtraKey
+				enabledThresholdKey = OpenAIAutoResetCredit5hThresholdExtraKey
+			}
+			newAccount := func(disabledUsed, enabledUsed float64, pauseThreshold float64) *Account {
+				extra := map[string]any{
+					"codex_" + tc.disabledWindow + "_used_percent": disabledUsed,
+					"codex_" + tc.disabledWindow + "_reset_at":     now.Add(time.Hour).Format(time.RFC3339),
+					"codex_" + tc.enabledWindow + "_used_percent":  enabledUsed,
+					"codex_" + tc.enabledWindow + "_reset_at":      now.Add(24 * time.Hour).Format(time.RFC3339),
+					"codex_usage_updated_at":                       now.Format(time.RFC3339),
+					OpenAIAutoResetCreditEnabledExtraKey:           true,
+					disabledKey:                                    true,
+					enabledThresholdKey:                            0.99,
+					OpenAIAutoResetCreditStateExtraKey: OpenAIAutoResetCreditState{
+						Status:    OpenAIAutoResetStatusNoCredit,
+						CheckedAt: now.Format(time.RFC3339),
+					},
+					openaiQuotaCreditsKey: openAICreditsSnapshot{
+						Credits:   &OpenAICredits{HasCredits: true},
+						FetchedAt: now.Unix(),
+					},
+				}
+				if pauseThreshold > 0 {
+					extra["auto_pause_"+tc.disabledWindow+"_threshold"] = pauseThreshold
+				}
+				return &Account{ID: 8185, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive, Schedulable: true, Extra: extra}
+			}
+
+			// 1) Disabled window is exhausted (100%) with spendable credits and pause threshold 0.90 -> credits exempt exhausted window.
+			paused, decision := shouldAutoPauseOpenAIAccountByQuota(context.Background(), newAccount(100.0, 10.0, 0.90))
+			require.False(t, paused, "spendable credits must exempt exhausted %s window even when auto-reset is disabled for it: %+v", tc.disabledWindow, decision)
+
+			// 2) Disabled window is below exhaustion (91%) with pause threshold 0.90 -> normal pause applies directly.
+			paused, decision = shouldAutoPauseOpenAIAccountByQuota(context.Background(), newAccount(91.0, 10.0, 0.90))
+			require.True(t, paused)
+			require.Equal(t, tc.disabledWindow, decision.window)
+			require.Empty(t, decision.reason)
+
+			// 3) Enabled window hits auto-reset threshold (99%) without pause threshold -> spendable credits do not block scheduling even with no_credit reset state.
+			paused, decision = shouldAutoPauseOpenAIAccountByQuota(context.Background(), newAccount(10.0, 99.0, 0))
+			require.False(t, paused, "spendable credits must keep %s window schedulable at reset threshold: %+v", tc.enabledWindow, decision)
+		})
+	}
+}
