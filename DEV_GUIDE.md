@@ -56,7 +56,7 @@ corepack prepare pnpm@9.15.9 --activate
 
 ### CI 要求
 
-- Go 版本必须是 **1.27.4**：三个 workflow 使用 `go-version-file: backend/go.mod`，并断言实际版本。升级时须同时更新 `backend/go.mod`、backend-ci（3 处）/release/security-scan 的断言，以及 `Dockerfile`、`deploy/Dockerfile`、`backend/Dockerfile` 的 Go 构建镜像。`release-delivery-integrity-test.sh` 会在 backend CI 中核对全部入口，避免测试环境已升级而发行镜像仍使用旧标准库。
+- Go 版本必须是 **1.27.5**：三个 workflow 使用 `go-version-file: backend/go.mod`，并断言实际版本。升级时须同时更新 `backend/go.mod`、backend-ci（3 处）/release/security-scan 的断言，以及 `Dockerfile`、`deploy/Dockerfile`、`backend/Dockerfile` 的 Go 构建镜像。`release-delivery-integrity-test.sh` 会在 backend CI 中核对全部入口，避免测试环境已升级而发行镜像仍使用旧标准库。
 - golangci-lint 必须是 **2.14.0**，pnpm 必须是 **9.15.9**
 - 本地与 CI 安全扫描统一使用 `make -C backend test-security`，临时安装最新扫描器并输出工具链、扫描器和漏洞库时间。索引未包含新漏洞时，本地通过不能替代 exact-head CI；详见 `docs/spec/go-security-validation.md`。
 - 前端使用 `pnpm install --frozen-lockfile`，必须提交 `pnpm-lock.yaml`
