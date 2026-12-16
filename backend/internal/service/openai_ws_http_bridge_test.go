@@ -2419,4 +2419,38 @@ func TestProxyOpenAIWSHTTPBridgeTurn_StagesCodexFingerprint(t *testing.T) {
 
 	off := newTestOAuthAccount(7102, map[string]any{"codex_fingerprint_mode": "off"})
 	require.Empty(t, run(off).Header.Get("session_id"), "accounts without convergence get no session_id")
+
+	runBody := func(account *Account, chatID string) (*http.Request, []byte) {
+		sse := `data: {"type":"response.completed","response":{"id":"resp_fp","model":"gpt-5.5","status":"completed","usage":{"input_tokens":1,"output_tokens":1}}}` + "\n\n"
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       io.NopCloser(strings.NewReader(sse)),
+		}}
+		svc := &OpenAIGatewayService{
+			cfg:          &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}},
+			httpUpstream: upstream,
+		}
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodGet, "/v1/responses", nil)
+		payload := []byte(`{"type":"response.create","model":"gpt-5.5","store":false,"prompt_cache_key":"` + chatID + `","client_metadata":{"session_id":"` + chatID + `"},"input":"hi"}`)
+		_, err := svc.proxyOpenAIWSHTTPBridgeTurn(
+			context.Background(), c, account, "test-token", payload, len(payload),
+			"gpt-5.5", "", "", "", "", 1,
+			nil,
+			func([]byte) error { return nil },
+		)
+		require.NoError(t, err)
+		return upstream.lastReq, upstream.lastBody
+	}
+	sessionAcct := newTestOAuthAccount(7103, map[string]any{"codex_fingerprint_mode": "session"})
+	sessionIDs := resolveCodexFingerprintIDsFromRequest(sessionAcct, nil)
+	require.NotNil(t, sessionIDs)
+	reqA, bodyA := runBody(sessionAcct, "bridge-chat-a")
+	reqB, bodyB := runBody(sessionAcct, "bridge-chat-b")
+	require.Equal(t, "bridge-chat-a", gjson.GetBytes(bodyA, "prompt_cache_key").String())
+	require.Equal(t, "bridge-chat-b", gjson.GetBytes(bodyB, "prompt_cache_key").String())
+	require.Equal(t, sessionIDs.sessionID, reqA.Header.Get("session_id"))
+	require.Equal(t, sessionIDs.sessionID, reqA.Header.Get("conversation_id"))
+	require.NotEqual(t, reqA.Header.Get("thread-id"), reqB.Header.Get("thread-id"))
 }

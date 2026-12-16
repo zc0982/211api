@@ -18,10 +18,7 @@ import (
 // choices[0].message.content, refusal parts into choices[0].message.refusal;
 // function_call items become tool_calls.
 func ResponsesToChatCompletions(resp *ResponsesResponse, model string) *ChatCompletionsResponse {
-	id := resp.ID
-	if id == "" {
-		id = generateChatCmplID()
-	}
+	id := normalizeChatCmplID(resp.ID)
 
 	out := &ChatCompletionsResponse{
 		ID:          id,
@@ -257,8 +254,8 @@ func ChatChunkToSSE(chunk ChatCompletionsChunk) (string, error) {
 
 func resToChatHandleCreated(evt *ResponsesStreamEvent, state *ResponsesEventToChatState) []ChatCompletionsChunk {
 	if evt.Response != nil {
-		if evt.Response.ID != "" {
-			state.ID = evt.Response.ID
+		if strings.TrimSpace(evt.Response.ID) != "" {
+			state.ID = normalizeChatCmplID(evt.Response.ID)
 		}
 		if state.Model == "" && evt.Response.Model != "" {
 			state.Model = evt.Response.Model
@@ -561,6 +558,28 @@ func generateChatCmplID() string {
 	b := make([]byte, 12)
 	_, _ = rand.Read(b)
 	return "chatcmpl-" + hex.EncodeToString(b)
+}
+
+// normalizeChatCmplID ensures Chat Completions response and stream chunk IDs
+// always carry the official "chatcmpl-" prefix while deterministically
+// preserving upstream traceability for Responses IDs (e.g. "resp_abc" -> "chatcmpl-abc").
+func normalizeChatCmplID(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return generateChatCmplID()
+	}
+	if strings.HasPrefix(trimmed, "chatcmpl-") {
+		return trimmed
+	}
+	for _, prefix := range []string{"resp_", "resp-"} {
+		if after, ok := strings.CutPrefix(trimmed, prefix); ok {
+			if suffix := strings.TrimSpace(after); suffix != "" {
+				return "chatcmpl-" + suffix
+			}
+			return generateChatCmplID()
+		}
+	}
+	return "chatcmpl-" + trimmed
 }
 
 // ---------------------------------------------------------------------------

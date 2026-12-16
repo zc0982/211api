@@ -2167,11 +2167,14 @@ func TestOpenAIGatewayService_CodexFingerprintHTTPTransformedHeaderBodyParityAnd
 	require.Equal(t, wantInstall, upstream.lastReq.Header.Get("x-codex-installation-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session_id"))
+	require.Equal(t, wantSession, upstream.lastReq.Header.Get("conversation_id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("thread-id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("x-client-request-id"))
 	require.Equal(t, wantThread+":0", upstream.lastReq.Header.Get("x-codex-window-id"))
 
-	require.Equal(t, wantSession, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
+	wantCacheKey := scopeCodexAccountIdentityValue(account, 0, "session", "body-session")
+	require.Equal(t, wantCacheKey, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
+	require.NotEqual(t, wantSession, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
 	require.Equal(t, wantInstall, gjson.GetBytes(upstream.lastBody, "client_metadata.x-codex-installation-id").String())
 	require.Equal(t, wantSession, gjson.GetBytes(upstream.lastBody, "client_metadata.session_id").String())
 	require.Equal(t, wantThread, gjson.GetBytes(upstream.lastBody, "client_metadata.thread_id").String())
@@ -2229,11 +2232,14 @@ func TestOpenAIGatewayService_CodexFingerprintHTTPRawPassthroughHeaderBodyParity
 	require.Equal(t, wantInstall, upstream.lastReq.Header.Get("x-codex-installation-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session_id"))
+	require.Equal(t, wantSession, upstream.lastReq.Header.Get("conversation_id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("thread-id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("x-client-request-id"))
 	require.Equal(t, wantThread+":0", upstream.lastReq.Header.Get("x-codex-window-id"))
 
-	require.Equal(t, wantSession, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
+	wantCacheKey := scopeCodexAccountIdentityValue(account, 0, "session", "body-session")
+	require.Equal(t, wantCacheKey, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
+	require.NotEqual(t, wantSession, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").String())
 	require.Equal(t, wantInstall, gjson.GetBytes(upstream.lastBody, "client_metadata.x-codex-installation-id").String())
 	require.Equal(t, wantSession, gjson.GetBytes(upstream.lastBody, "client_metadata.session_id").String())
 	require.Equal(t, wantThread, gjson.GetBytes(upstream.lastBody, "client_metadata.thread_id").String())
@@ -2328,6 +2334,84 @@ func TestOpenAIGatewayService_CodexFingerprintMessagesBridgeDoesNotInjectBodyPro
 	require.False(t, gjson.GetBytes(upstream.lastBody, "prompt_cache_key").Exists())
 	require.Equal(t, wantSession, gjson.GetBytes(upstream.lastBody, "client_metadata.session_id").String())
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session_id"))
+}
+
+func TestOpenAIGatewayService_CodexFingerprint_KeepsPerChatPromptCacheKeyAndBodySessionFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	for _, tc := range []struct {
+		name        string
+		mode        string
+		passthrough bool
+		model       string
+	}{
+		{name: "full_passthrough", mode: "full", passthrough: true, model: "gpt-5.6-sol"},
+		{name: "session_passthrough", mode: "session", passthrough: true, model: "gpt-5.6-sol"},
+		{name: "full_transformed", mode: "full", passthrough: false, model: "gpt-5.2"},
+		{name: "session_transformed", mode: "session", passthrough: false, model: "gpt-5.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := map[string]any{codexFingerprintModeExtraKey: tc.mode}
+			if tc.passthrough {
+				extra["openai_oauth_passthrough"] = true
+			}
+			account := newTestOAuthAccount(4410, extra)
+			account.Name = "oauth-fp-" + tc.name
+			account.Status = StatusActive
+			account.Schedulable = true
+			account.Concurrency = 1
+			account.Credentials = map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-acc"}
+
+			seed, ok := codexFingerprintSeed(account.Extra)
+			require.True(t, ok)
+			wantSession := resolveConvergedSessionID(seed)
+
+			runChat := func(chatID string) (*http.Request, []byte) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
+				c.Request.Header.Set("User-Agent", "codex_cli_rs/0.144.1")
+				c.Request.Header.Set("originator", "codex_cli_rs")
+				// Intentionally omit session-id / session_id headers to exercise body session fallback.
+
+				body := []byte(`{"model":"` + tc.model + `","stream":false,"prompt_cache_key":"` + chatID + `","client_metadata":{"session_id":"` + chatID + `","x-codex-turn-metadata":"{\"installation_id\":\"inst\",\"session_id\":\"` + chatID + `\",\"thread_id\":\"` + chatID + `\",\"turn_id\":\"turn-1\",\"window_id\":\"` + chatID + `:0\"}"},"input":[{"type":"message","role":"user","content":"hi"}]}`)
+				upstream := &httpUpstreamRecorder{resp: &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid"}},
+					Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+				}}
+				svc := &OpenAIGatewayService{
+					cfg:           &config.Config{},
+					httpUpstream:  upstream,
+					toolCorrector: NewCodexToolCorrector(),
+				}
+				_, err := svc.Forward(context.Background(), c, account, body)
+				require.NoError(t, err)
+				return upstream.lastReq, upstream.lastBody
+			}
+
+			reqA, bodyA := runChat("chat-session-a")
+			reqB, bodyB := runChat("chat-session-b")
+
+			cacheA := gjson.GetBytes(bodyA, "prompt_cache_key").String()
+			cacheB := gjson.GetBytes(bodyB, "prompt_cache_key").String()
+			require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "chat-session-a"), cacheA)
+			require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "chat-session-b"), cacheB)
+			require.NotEqual(t, cacheA, cacheB, "different chats must not share prompt_cache_key")
+			require.NotEqual(t, wantSession, cacheA)
+			require.NotEqual(t, wantSession, cacheB)
+
+			require.Equal(t, wantSession, reqA.Header.Get("session_id"))
+			require.Equal(t, wantSession, reqA.Header.Get("conversation_id"))
+			require.Equal(t, wantSession, reqB.Header.Get("session_id"))
+			require.Equal(t, wantSession, reqB.Header.Get("conversation_id"))
+
+			if tc.mode == "session" {
+				require.NotEqual(t, reqA.Header.Get("thread-id"), reqB.Header.Get("thread-id"), "session mode must derive distinct thread_id via body fallback when session header is absent")
+				require.NotEqual(t, reqA.Header.Get("x-client-request-id"), reqB.Header.Get("x-client-request-id"))
+			}
+		})
+	}
 }
 
 func TestOpenAIGatewayService_CodexCLIOnly_RejectsNonCodexClient(t *testing.T) {

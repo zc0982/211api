@@ -1698,9 +1698,9 @@ func TestChatCompletionsStreamRoundTrip(t *testing.T) {
 	assert.Equal(t, 10, allChunks[6].Usage.PromptTokens)
 	assert.Equal(t, 4, allChunks[6].Usage.CompletionTokens)
 
-	// All chunks share the same ID
+	// All chunks share the same normalized chatcmpl- ID
 	for _, c := range allChunks {
-		assert.Equal(t, "resp_rt", c.ID)
+		assert.Equal(t, "chatcmpl-rt", c.ID)
 	}
 }
 
