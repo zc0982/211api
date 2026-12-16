@@ -486,13 +486,17 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	// staged IDs; without staging, the bridge sends no account-level session_id, so clients without
 	// prompt_cache_key get random upstream prompt-cache routing and rarely hit the cache.
 	stageCodexFingerprintIDs(c, nil)
+	stagedFallback, hasStagedFallback := consumeCodexFingerprintClientSessionFallback(c)
 	if account.UsesOpenAICodexProtocol() {
 		var clientHeaders http.Header
 		if c != nil && c.Request != nil {
 			clientHeaders = c.Request.Header
 		}
-		clientSessionFallback := extractCodexClientSessionFallbackFromRaw(body)
-		fpIDs := resolveCodexFingerprintIDsFromRequestWithFallback(account, clientHeaders, clientSessionFallback)
+		clientSessionFallback := stagedFallback
+		if !hasStagedFallback && needsCodexFingerprintBodySessionFallback(account, clientHeaders) {
+			clientSessionFallback = extractCodexClientSessionFallbackFromRaw(body)
+		}
+		fpIDs := resolveCodexFingerprintIDsFromRequestWithFallback(account, clientHeaders, getAPIKeyIDFromContext(c), clientSessionFallback)
 		if fpIDs != nil {
 			fpBody, fpChanged, fpErr := applyCodexFingerprintClientMetadataRaw(body, fpIDs)
 			if fpErr != nil {

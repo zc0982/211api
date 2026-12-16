@@ -2167,7 +2167,7 @@ func TestOpenAIGatewayService_CodexFingerprintHTTPTransformedHeaderBodyParityAnd
 	require.Equal(t, wantInstall, upstream.lastReq.Header.Get("x-codex-installation-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session_id"))
-	require.Equal(t, wantSession, upstream.lastReq.Header.Get("conversation_id"))
+	require.Equal(t, wantThread, upstream.lastReq.Header.Get("conversation_id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("thread-id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("x-client-request-id"))
 	require.Equal(t, wantThread+":0", upstream.lastReq.Header.Get("x-codex-window-id"))
@@ -2232,7 +2232,7 @@ func TestOpenAIGatewayService_CodexFingerprintHTTPRawPassthroughHeaderBodyParity
 	require.Equal(t, wantInstall, upstream.lastReq.Header.Get("x-codex-installation-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session-id"))
 	require.Equal(t, wantSession, upstream.lastReq.Header.Get("session_id"))
-	require.Equal(t, wantSession, upstream.lastReq.Header.Get("conversation_id"))
+	require.Equal(t, wantThread, upstream.lastReq.Header.Get("conversation_id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("thread-id"))
 	require.Equal(t, wantThread, upstream.lastReq.Header.Get("x-client-request-id"))
 	require.Equal(t, wantThread+":0", upstream.lastReq.Header.Get("x-codex-window-id"))
@@ -2366,9 +2366,12 @@ func TestOpenAIGatewayService_CodexFingerprint_KeepsPerChatPromptCacheKeyAndBody
 			require.True(t, ok)
 			wantSession := resolveConvergedSessionID(seed)
 
-			runChat := func(chatID string) (*http.Request, []byte) {
+			runChat := func(apiKeyID int64, chatID string) (*http.Request, []byte) {
 				rec := httptest.NewRecorder()
 				c, _ := gin.CreateTestContext(rec)
+				if apiKeyID > 0 {
+					c.Set("api_key", &APIKey{ID: apiKeyID})
+				}
 				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", bytes.NewReader(nil))
 				c.Request.Header.Set("User-Agent", "codex_cli_rs/0.144.1")
 				c.Request.Header.Set("originator", "codex_cli_rs")
@@ -2390,25 +2393,32 @@ func TestOpenAIGatewayService_CodexFingerprint_KeepsPerChatPromptCacheKeyAndBody
 				return upstream.lastReq, upstream.lastBody
 			}
 
-			reqA, bodyA := runChat("chat-session-a")
-			reqB, bodyB := runChat("chat-session-b")
+			reqA, bodyA := runChat(101, "chat-session-a")
+			reqB, bodyB := runChat(101, "chat-session-b")
+			reqOtherKeySameID, _ := runChat(202, "chat-session-a")
 
 			cacheA := gjson.GetBytes(bodyA, "prompt_cache_key").String()
 			cacheB := gjson.GetBytes(bodyB, "prompt_cache_key").String()
-			require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "chat-session-a"), cacheA)
-			require.Equal(t, scopeCodexAccountIdentityValue(account, 0, "session", "chat-session-b"), cacheB)
+			require.Equal(t, scopeCodexAccountIdentityValue(account, 101, "session", "chat-session-a"), cacheA)
+			require.Equal(t, scopeCodexAccountIdentityValue(account, 101, "session", "chat-session-b"), cacheB)
 			require.NotEqual(t, cacheA, cacheB, "different chats must not share prompt_cache_key")
 			require.NotEqual(t, wantSession, cacheA)
 			require.NotEqual(t, wantSession, cacheB)
 
 			require.Equal(t, wantSession, reqA.Header.Get("session_id"))
-			require.Equal(t, wantSession, reqA.Header.Get("conversation_id"))
 			require.Equal(t, wantSession, reqB.Header.Get("session_id"))
-			require.Equal(t, wantSession, reqB.Header.Get("conversation_id"))
 
-			if tc.mode == "session" {
+			if tc.mode == "full" {
+				require.Equal(t, wantSession, reqA.Header.Get("conversation_id"))
+				require.Equal(t, wantSession, reqB.Header.Get("conversation_id"))
+			} else {
+				require.Equal(t, reqA.Header.Get("thread-id"), reqA.Header.Get("conversation_id"))
+				require.Equal(t, reqB.Header.Get("thread-id"), reqB.Header.Get("conversation_id"))
 				require.NotEqual(t, reqA.Header.Get("thread-id"), reqB.Header.Get("thread-id"), "session mode must derive distinct thread_id via body fallback when session header is absent")
+				require.NotEqual(t, reqA.Header.Get("conversation_id"), reqB.Header.Get("conversation_id"), "session mode conversation_id must stay per-chat isolated")
 				require.NotEqual(t, reqA.Header.Get("x-client-request-id"), reqB.Header.Get("x-client-request-id"))
+				require.NotEqual(t, reqA.Header.Get("thread-id"), reqOtherKeySameID.Header.Get("thread-id"), "distinct API keys sharing the same custom prompt_cache_key must not share thread_id")
+				require.NotEqual(t, reqA.Header.Get("conversation_id"), reqOtherKeySameID.Header.Get("conversation_id"))
 			}
 		})
 	}

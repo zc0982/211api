@@ -76,8 +76,8 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 	previousResponseIDKind := ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
 	promptCacheKey := strings.TrimSpace(clientPromptCacheKey)
 	if promptCacheKey == "" {
-		// Fingerprint convergence may inject a default key when the client did
-		// not send one; retain that fallback without replacing an explicit raw key.
+		// Fallback if the client payload only set prompt_cache_key after upstream
+		// normalization rather than on the ingress request.
 		promptCacheKey = openAIWSPayloadString(payload, "prompt_cache_key")
 	}
 	_, hasTools := payload["tools"]

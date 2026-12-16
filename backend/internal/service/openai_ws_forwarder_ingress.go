@@ -191,6 +191,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	type openAIWSClientPayload struct {
 		payloadRaw               []byte
 		accountIdentitySourceRaw []byte
+		clientSessionFallback    string
 		rawForHash               []byte
 		promptCacheKey           string
 		previousResponseID       string
@@ -204,6 +205,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 	ingressSessionOriginalModel := ""
 	activeTurnMetadata := ""
 	activeWindowID := ""
+	activeClientSessionFallback := ""
 	if c != nil {
 		activeTurnMetadata = strings.TrimSpace(c.GetHeader(openAIWSTurnMetadataHeader))
 		activeWindowID = strings.TrimSpace(c.GetHeader("x-codex-window-id"))
@@ -352,6 +354,16 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			normalized = next
 		}
 		accountIdentitySourceRaw := append([]byte(nil), normalized...)
+		var clientHeaders http.Header
+		if c != nil && c.Request != nil {
+			clientHeaders = c.Request.Header
+		}
+		if needsCodexFingerprintBodySessionFallback(account, clientHeaders) {
+			if frameSessionFallback := extractCodexClientSessionFallbackFromRaw(accountIdentitySourceRaw); frameSessionFallback != "" {
+				activeClientSessionFallback = frameSessionFallback
+			}
+		}
+		clientSessionFallback := activeClientSessionFallback
 		accountScopedPayload, accountScoped, scopeErr := applyCodexAccountIdentityClientMetadataRaw(normalized, codexAccountIdentitySource(c, account), getAPIKeyIDFromContext(c), codexClientSessionID(c))
 		if scopeErr != nil {
 			return openAIWSClientPayload{}, NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "invalid websocket identity metadata", scopeErr)
@@ -510,6 +522,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 		return openAIWSClientPayload{
 			payloadRaw:               normalized,
 			accountIdentitySourceRaw: accountIdentitySourceRaw,
+			clientSessionFallback:    clientSessionFallback,
 			rawForHash:               trimmed,
 			promptCacheKey:           promptCacheKey,
 			previousResponseID:       previousResponseID,
@@ -818,6 +831,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				reserve:  history.reserve,
 				disabled: !cacheTurn,
 			}
+			stageCodexFingerprintClientSessionFallback(c, currentBridgePayload.clientSessionFallback)
 			result, bridgeErr := s.proxyOpenAIWSHTTPBridgeTurn(
 				ctx,
 				c,

@@ -14,7 +14,7 @@ const (
 
 var (
 	openAIResponseIDPattern = regexp.MustCompile(`^resp_[A-Za-z0-9_-]{1,256}$`)
-	openAIMessageIDPattern  = regexp.MustCompile(`^(msg|message|item|chatcmpl)_[A-Za-z0-9_-]{1,256}$`)
+	openAIMessageIDPattern  = regexp.MustCompile(`^(?:(?:msg|message|item)_|chatcmpl[-_])[A-Za-z0-9_-]{1,256}$`)
 )
 
 // ClassifyOpenAIPreviousResponseIDKind classifies previous_response_id to improve diagnostics.

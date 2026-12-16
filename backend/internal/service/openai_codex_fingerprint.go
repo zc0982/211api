@@ -20,7 +20,43 @@ import (
 // 由 Forward（非透传）或 forwardOpenAIPassthrough（透传）解析后写入，请求
 // 构造器读取用于出站头改写——请求体与出站头必须共享同一份 IDs，保证
 // turn_id 等随机字段一致。
-const codexFingerprintIDsContextKey = "codex_fingerprint_ids"
+const (
+	codexFingerprintIDsContextKey             = "codex_fingerprint_ids"
+	codexFingerprintSessionFallbackContextKey = "codex_fingerprint_session_fallback"
+)
+
+type codexFingerprintStagedFallback struct {
+	value string
+}
+
+// stageCodexFingerprintClientSessionFallback 将入口（改写账号命名空间前）提取的
+// 会话回退值暂存到 gin context，供随后的 HTTP bridge 回合消费。
+// 必须无条件覆写：避免并发/连续回合或 failover 残留旧值。
+func stageCodexFingerprintClientSessionFallback(c *gin.Context, fallback string) {
+	if c != nil {
+		c.Set(codexFingerprintSessionFallbackContextKey, codexFingerprintStagedFallback{
+			value: strings.TrimSpace(fallback),
+		})
+	}
+}
+
+// consumeCodexFingerprintClientSessionFallback 读取并消费入口暂存的会话回退值。
+// 消费后立即以 nil 覆写清零（经 Gin 内置锁保护），防止跨 turn 或 failover 泄漏。
+func consumeCodexFingerprintClientSessionFallback(c *gin.Context) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	value, ok := c.Get(codexFingerprintSessionFallbackContextKey)
+	if !ok {
+		return "", false
+	}
+	c.Set(codexFingerprintSessionFallbackContextKey, nil)
+	staged, ok := value.(codexFingerprintStagedFallback)
+	if !ok {
+		return "", false
+	}
+	return staged.value, true
+}
 
 // stageCodexFingerprintIDs 将本 attempt 解析出的收敛 ID 暂存到 gin context。
 // 必须无条件覆写（含 nil）：failover 从收敛账号切到 off 账号时，上一账号的
@@ -322,8 +358,8 @@ func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode c
 }
 
 // extractClientSessionID 从请求头中提取客户端原始的会话标识。
-// 优先取 session-id（连字符形式，Codex CLI 标准），回退到 session_id（下划线形式），
-// 最后回退到 conversation_id。返回的值尚未被 isolateOpenAISessionID 改写，是客户端的真实标识。
+// 优先取 session-id（连字符形式，Codex CLI 标准），回退到 session_id（下划线形式）。
+// 返回的值尚未被 isolateOpenAISessionID 改写，是客户端的真实标识。
 func extractClientSessionID(h http.Header) string {
 	if h == nil {
 		return ""
@@ -331,10 +367,27 @@ func extractClientSessionID(h http.Header) string {
 	if v := strings.TrimSpace(h.Get("session-id")); v != "" {
 		return v
 	}
-	if v := strings.TrimSpace(h.Get("session_id")); v != "" {
+	return strings.TrimSpace(h.Get("session_id"))
+}
+
+// extractCodexFingerprintClientSessionID 仅供 Codex 指纹收敛读取客户端会话标识：
+// 在 session-id / session_id 之外额外回退到 conversation_id，而不影响
+// extractClientSessionID（及依赖它的 off 模式与 /v1/chat/completions 缓存键）。
+func extractCodexFingerprintClientSessionID(h http.Header) string {
+	if v := extractClientSessionID(h); v != "" {
 		return v
 	}
+	if h == nil {
+		return ""
+	}
 	return strings.TrimSpace(h.Get("conversation_id"))
+}
+
+func needsCodexFingerprintBodySessionFallback(account *Account, clientHeaders http.Header) bool {
+	if account == nil || account.GetCodexFingerprintMode() != codexFingerprintSession {
+		return false
+	}
+	return extractCodexFingerprintClientSessionID(clientHeaders) == ""
 }
 
 func extractCodexClientSessionFallbackFromMap(reqBody map[string]any) string {
@@ -363,17 +416,21 @@ func extractCodexClientSessionFallbackFromRaw(body []byte) string {
 	if len(body) == 0 {
 		return ""
 	}
-	root := gjson.ParseBytes(body)
+	// 透传/bridge 热路径复用只读视图并克隆提取到的短字符串，
+	// 既避免整包复制请求体，也不持有原始缓冲引用。
+	root := parseRawJSONView(body)
 	if !root.IsObject() {
 		return ""
 	}
 	if session := root.Get("client_metadata.session_id"); session.Type == gjson.String {
 		if v := strings.TrimSpace(session.String()); v != "" {
-			return v
+			return strings.Clone(v)
 		}
 	}
 	if cacheKey := root.Get("prompt_cache_key"); cacheKey.Type == gjson.String {
-		return strings.TrimSpace(cacheKey.String())
+		if v := strings.TrimSpace(cacheKey.String()); v != "" {
+			return strings.Clone(v)
+		}
 	}
 	return ""
 }
@@ -382,13 +439,15 @@ func extractCodexClientSessionFallbackFromRaw(body []byte) string {
 // 结合账号配置一次性解析收敛 ID 集合。调用方应将返回的 ids 同时传给
 // applyCodexFingerprintHeaders 和 applyCodexFingerprintClientMetadata。
 func resolveCodexFingerprintIDsFromRequest(account *Account, clientHeaders http.Header) *codexFingerprintIDs {
-	return resolveCodexFingerprintIDsFromRequestWithFallback(account, clientHeaders, "")
+	return resolveCodexFingerprintIDsFromRequestWithFallback(account, clientHeaders, 0, "")
 }
 
 // resolveCodexFingerprintIDsFromRequestWithFallback 在请求头未携带会话标识时，
 // 允许使用调用方从原始请求体（改写前）提取的会话标识回退，避免 session 模式因缺失
 // session-id 请求头而静默退化为全对话共用同一 thread_id。
-func resolveCodexFingerprintIDsFromRequestWithFallback(account *Account, clientHeaders http.Header, fallbackSessionID string) *codexFingerprintIDs {
+// 使用请求体回退时会混入 apiKeyID（>0 时），防止不同 API Key 传入相同自定义
+// prompt_cache_key 时碰撞到同一 thread_id。
+func resolveCodexFingerprintIDsFromRequestWithFallback(account *Account, clientHeaders http.Header, apiKeyID int64, fallbackSessionID string) *codexFingerprintIDs {
 	if account == nil {
 		return nil
 	}
@@ -396,9 +455,15 @@ func resolveCodexFingerprintIDsFromRequestWithFallback(account *Account, clientH
 	if mode == codexFingerprintOff {
 		return nil
 	}
-	clientSessionID := extractClientSessionID(clientHeaders)
+	clientSessionID := extractCodexFingerprintClientSessionID(clientHeaders)
 	if clientSessionID == "" {
-		clientSessionID = strings.TrimSpace(fallbackSessionID)
+		if fb := strings.TrimSpace(fallbackSessionID); fb != "" {
+			if apiKeyID > 0 {
+				clientSessionID = fmt.Sprintf("apikey:%d:%s", apiKeyID, fb)
+			} else {
+				clientSessionID = fb
+			}
+		}
 	}
 	return resolveCodexFingerprintIDs(account, clientSessionID, mode)
 }
@@ -423,12 +488,13 @@ func applyCodexFingerprintHeaders(h http.Header, ids *codexFingerprintIDs) {
 	// session / full 模式：改写所有相关头
 	h.Set("x-codex-window-id", ids.windowID)
 	h.Set("x-client-request-id", ids.threadID)
-	// 连字符形式和下划线形式都改写，保证一致；非空时同步对齐 conversation_id，
-	// 避免其保留前序步骤写入的 16 位 hex 哈希而与 36 位 UUID session_id 冲突。
+	// 连字符形式和下划线形式都改写，保证一致；conversation_id 是对话级标识，
+	// 非空时对齐为 ids.threadID：full 模式下 threadID == sessionID 行为不变，
+	// session 模式下保持每对话独立，避免原本按对话区分的标识被压成账号级共用。
 	h.Set("session-id", ids.sessionID)
 	h.Set("session_id", ids.sessionID)
 	if strings.TrimSpace(h.Get("conversation_id")) != "" {
-		h.Set("conversation_id", ids.sessionID)
+		h.Set("conversation_id", ids.threadID)
 	}
 	h.Set("thread-id", ids.threadID)
 

@@ -30,6 +30,11 @@ func TestResponsesToChatCompletions_NormalizesIDPrefix(t *testing.T) {
 			wantID: "chatcmpl-existing-123",
 		},
 		{
+			name:   "anthropic msg prefix wrapped with chatcmpl dash",
+			rawID:  "msg_01XYZ",
+			wantID: "chatcmpl-msg_01XYZ",
+		},
+		{
 			name:   "arbitrary non-empty id prefixed with chatcmpl dash",
 			rawID:  "custom_id",
 			wantID: "chatcmpl-custom_id",
@@ -52,6 +57,16 @@ func TestResponsesToChatCompletions_NormalizesIDPrefix(t *testing.T) {
 		{
 			name:     "bare resp dash generates random chatcmpl hex id",
 			rawID:    "resp-",
+			wantRand: true,
+		},
+		{
+			name:     "bare chatcmpl dash generates random chatcmpl hex id",
+			rawID:    "chatcmpl-",
+			wantRand: true,
+		},
+		{
+			name:     "bare chatcmpl dash with trailing whitespace generates random chatcmpl hex id",
+			rawID:    "chatcmpl-   ",
 			wantRand: true,
 		},
 	}
@@ -154,6 +169,34 @@ func TestResponsesEventToChatChunks_NormalizesIDPrefix(t *testing.T) {
 		for _, chunk := range chunks {
 			require.True(t, strings.HasPrefix(chunk.ID, "chatcmpl-"), "id=%q", chunk.ID)
 			require.Equal(t, chunks[0].ID, chunk.ID)
+		}
+	})
+
+	t.Run("stream without response.created and ID only on response.completed keeps initial chatcmpl id consistent", func(t *testing.T) {
+		state := NewResponsesEventToChatState()
+		state.Model = "gpt-6-astra"
+		state.IncludeUsage = true
+		initialID := state.ID
+		require.True(t, strings.HasPrefix(initialID, "chatcmpl-"), "initialID=%q", initialID)
+
+		var chunks []ChatCompletionsChunk
+		chunks = append(chunks, ResponsesEventToChatChunks(&ResponsesStreamEvent{
+			Type:  "response.output_text.delta",
+			Delta: "hi",
+		}, state)...)
+		chunks = append(chunks, ResponsesEventToChatChunks(&ResponsesStreamEvent{
+			Type: "response.completed",
+			Response: &ResponsesResponse{
+				ID:     "resp_only_on_completed",
+				Status: "completed",
+				Usage:  &ResponsesUsage{InputTokens: 2, OutputTokens: 1, TotalTokens: 3},
+			},
+		}, state)...)
+
+		require.Len(t, chunks, 3)
+		for _, chunk := range chunks {
+			require.Equal(t, initialID, chunk.ID)
+			require.True(t, strings.HasPrefix(chunk.ID, "chatcmpl-"), "id=%q", chunk.ID)
 		}
 	})
 }

@@ -2451,6 +2451,164 @@ func TestProxyOpenAIWSHTTPBridgeTurn_StagesCodexFingerprint(t *testing.T) {
 	require.Equal(t, "bridge-chat-a", gjson.GetBytes(bodyA, "prompt_cache_key").String())
 	require.Equal(t, "bridge-chat-b", gjson.GetBytes(bodyB, "prompt_cache_key").String())
 	require.Equal(t, sessionIDs.sessionID, reqA.Header.Get("session_id"))
-	require.Equal(t, sessionIDs.sessionID, reqA.Header.Get("conversation_id"))
+	require.Equal(t, reqA.Header.Get("thread-id"), reqA.Header.Get("conversation_id"))
+	require.Equal(t, reqB.Header.Get("thread-id"), reqB.Header.Get("conversation_id"))
 	require.NotEqual(t, reqA.Header.Get("thread-id"), reqB.Header.Get("thread-id"))
+	require.NotEqual(t, reqA.Header.Get("conversation_id"), reqB.Header.Get("conversation_id"))
+}
+
+func TestProxyResponsesWebSocketFromClient_HTTPBridge_CodexFingerprintSessionFallbackConsistentAcrossTurnsAndHTTP(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	account := newTestOAuthAccount(7104, map[string]any{
+		codexFingerprintModeExtraKey:      "session",
+		"responses_websockets_v2_enabled": true,
+	})
+	account.Name = "oauth-ws-bridge-fp"
+	account.Status = StatusActive
+	account.Schedulable = true
+	account.Concurrency = 1
+	account.Credentials = map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-acc"}
+
+	const chatID = "ws-bridge-chat-1"
+	const apiKeyID int64 = 33
+
+	// 基准 HTTP 转发：同名未隔离入参下的出站 thread_id 应与 WS HTTP bridge 一致。
+	httpUpstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_http"}},
+		Body:       io.NopCloser(strings.NewReader("data: [DONE]\n\n")),
+	}}
+	httpSvc := &OpenAIGatewayService{
+		cfg:           &config.Config{},
+		httpUpstream:  httpUpstream,
+		toolCorrector: NewCodexToolCorrector(),
+	}
+	httpCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	httpCtx.Set("api_key", &APIKey{ID: apiKeyID})
+	httpCtx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(""))
+	httpCtx.Request.Header.Set("User-Agent", "codex_cli_rs/0.144.1")
+	httpCtx.Request.Header.Set("originator", "codex_cli_rs")
+	httpBody := []byte(`{"model":"gpt-5.5","stream":false,"prompt_cache_key":"` + chatID + `","client_metadata":{"session_id":"` + chatID + `"},"input":"hi"}`)
+	_, err := httpSvc.Forward(context.Background(), httpCtx, account, httpBody)
+	require.NoError(t, err)
+	require.NotNil(t, httpUpstream.lastReq)
+	wantHTTPThreadID := httpUpstream.lastReq.Header.Get("thread-id")
+	require.NotEmpty(t, wantHTTPThreadID)
+
+	firstSSEBody := strings.Join([]string{
+		`data: {"type":"response.completed","response":{"id":"resp_bridge_fp_1","model":"gpt-5.5","usage":{"input_tokens":5,"output_tokens":1}}}`,
+		"",
+	}, "\n")
+	secondSSEBody := strings.Join([]string{
+		`data: {"type":"response.completed","response":{"id":"resp_bridge_fp_2","model":"gpt-5.5","usage":{"input_tokens":2,"output_tokens":1}}}`,
+		"",
+	}, "\n")
+	bridgeUpstream := &httpUpstreamRecorder{responses: []*http.Response{
+		{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(firstSSEBody))},
+		{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(secondSSEBody))},
+	}}
+	cfg := &config.Config{}
+	cfg.Security.URLAllowlist.Enabled = false
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	cfg.Gateway.MaxLineSize = defaultMaxLineSize
+	cfg.Gateway.OpenAIWS.Enabled = true
+	cfg.Gateway.OpenAIWS.OAuthEnabled = true
+	cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+	cfg.Gateway.OpenAIWS.HTTPBridgeEnabled = true
+	cfg.Gateway.OpenAIWS.HTTPBridgeThresholdBytes = 1
+	cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+	cfg.Gateway.OpenAIWS.QueueLimitPerConn = 8
+	cfg.Gateway.OpenAIWS.DialTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.ReadTimeoutSeconds = 3
+	cfg.Gateway.OpenAIWS.WriteTimeoutSeconds = 3
+
+	svc := &OpenAIGatewayService{
+		cfg:              cfg,
+		httpUpstream:     bridgeUpstream,
+		cache:            &stubGatewayCache{},
+		openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+		toolCorrector:    NewCodexToolCorrector(),
+	}
+
+	errCh := make(chan error, 1)
+	wsServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, acceptErr := coderws.Accept(w, r, nil)
+		if acceptErr != nil {
+			errCh <- acceptErr
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		readCtx, cancelRead := context.WithTimeout(r.Context(), 3*time.Second)
+		_, firstMessage, readErr := conn.Read(readCtx)
+		cancelRead()
+		if readErr != nil {
+			errCh <- readErr
+			return
+		}
+		rec := httptest.NewRecorder()
+		ginCtx, _ := gin.CreateTestContext(rec)
+		ginCtx.Set("api_key", &APIKey{ID: apiKeyID})
+		ginCtx.Request = r.Clone(r.Context())
+		errCh <- svc.ProxyResponsesWebSocketFromClient(r.Context(), ginCtx, conn, account, "sk-test", firstMessage, nil)
+	}))
+	defer wsServer.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+	dialHeaders := http.Header{
+		"User-Agent": []string{"codex_cli_rs/0.144.1"},
+		"originator": []string{"codex_cli_rs"},
+		// Intentionally omit session-id / session_id / conversation_id headers.
+	}
+	clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http"), &coderws.DialOptions{HTTPHeader: dialHeaders})
+	cancelDial()
+	require.NoError(t, err)
+	defer func() { _ = clientConn.CloseNow() }()
+
+	writeMessage := func(payload string) {
+		writeCtx, cancelWrite := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancelWrite()
+		require.NoError(t, clientConn.Write(writeCtx, coderws.MessageText, []byte(payload)))
+	}
+	readMessage := func() []byte {
+		readCtx, cancelRead := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancelRead()
+		messageType, event, readErr := clientConn.Read(readCtx)
+		require.NoError(t, readErr)
+		require.Equal(t, coderws.MessageText, messageType)
+		return event
+	}
+
+	// 第 1 轮携带 prompt_cache_key 与 client_metadata.session_id
+	writeMessage(`{"type":"response.create","model":"gpt-5.5","stream":true,"prompt_cache_key":"` + chatID + `","client_metadata":{"session_id":"` + chatID + `"},"input":"turn 1"}`)
+	firstEvent := readMessage()
+	require.Equal(t, "response.completed", gjson.GetBytes(firstEvent, "type").String())
+
+	// 第 2 轮仅携带 previous_response_id，省略 prompt_cache_key 与 client_metadata.session_id
+	writeMessage(`{"type":"response.create","model":"gpt-5.5","stream":true,"previous_response_id":"resp_bridge_fp_1","input":"turn 2"}`)
+	secondEvent := readMessage()
+	require.Equal(t, "response.completed", gjson.GetBytes(secondEvent, "type").String())
+
+	require.NoError(t, clientConn.Close(coderws.StatusNormalClosure, "done"))
+	select {
+	case proxyErr := <-errCh:
+		require.NoError(t, proxyErr)
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for websocket bridge proxy to finish")
+	}
+
+	require.Len(t, bridgeUpstream.requests, 2)
+	require.Len(t, bridgeUpstream.bodies, 2)
+
+	turn1Req := bridgeUpstream.requests[0]
+	turn2Req := bridgeUpstream.requests[1]
+	turn1Body := bridgeUpstream.bodies[0]
+
+	wantScopedCacheKey := scopeCodexAccountIdentityValue(account, apiKeyID, "session", chatID)
+	require.Equal(t, wantScopedCacheKey, gjson.GetBytes(turn1Body, "prompt_cache_key").String(), "第 1 轮 prompt_cache_key 应已账号命名空间隔离")
+	require.Equal(t, wantHTTPThreadID, turn1Req.Header.Get("thread-id"), "WS HTTP bridge 第 1 轮 thread-id 应与 HTTP 路径完全一致")
+	require.Equal(t, wantHTTPThreadID, turn1Req.Header.Get("conversation_id"), "第 1 轮携带 prompt_cache_key 派生出 conversation_id 时应与 thread-id 对齐")
+	require.Equal(t, turn1Req.Header.Get("thread-id"), turn2Req.Header.Get("thread-id"), "第 2 轮省略会话字段时 thread-id 不得漂移")
+	require.Equal(t, turn1Req.Header.Get("x-client-request-id"), turn2Req.Header.Get("x-client-request-id"))
+	require.Empty(t, turn2Req.Header.Get("conversation_id"), "第 2 轮省略 prompt_cache_key 且握手无 conversation_id 时不应凭空注入")
 }

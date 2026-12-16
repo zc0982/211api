@@ -568,7 +568,10 @@ func normalizeChatCmplID(raw string) string {
 	if trimmed == "" {
 		return generateChatCmplID()
 	}
-	if strings.HasPrefix(trimmed, "chatcmpl-") {
+	if after, ok := strings.CutPrefix(trimmed, "chatcmpl-"); ok {
+		if strings.TrimSpace(after) == "" {
+			return generateChatCmplID()
+		}
 		return trimmed
 	}
 	for _, prefix := range []string{"resp_", "resp-"} {

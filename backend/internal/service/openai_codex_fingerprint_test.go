@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 const testCodexFingerprintSeed = "11111111-1111-4111-8111-111111111111"
@@ -238,7 +239,7 @@ func TestApplyCodexFingerprintHeaders_SessionMode(t *testing.T) {
 	assert.Equal(t, convergedInstall, h.Get("x-codex-installation-id"))
 	assert.Equal(t, convergedSession, h.Get("session-id"))
 	assert.Equal(t, convergedSession, h.Get("session_id"), "下划线形式也应被改写")
-	assert.Equal(t, convergedSession, h.Get("conversation_id"), "非空 conversation_id 应与 session_id 对齐")
+	assert.Equal(t, convergedThread, h.Get("conversation_id"), "session 模式下非空 conversation_id 应与 thread_id 对齐，保持每对话独立")
 	assert.Equal(t, convergedThread, h.Get("thread-id"))
 	assert.Equal(t, convergedThread, h.Get("x-client-request-id"))
 	assert.Equal(t, convergedThread+":0", h.Get("x-codex-window-id"))
@@ -272,6 +273,7 @@ func TestApplyCodexFingerprintHeaders_SessionMode_DifferentClients(t *testing.T)
 	clientA.Set("session-id", "client-A")
 	idsA := resolveCodexFingerprintIDsFromRequest(account, clientA)
 	hA := http.Header{}
+	hA.Set("conversation_id", "conv-A")
 	hA.Set("x-codex-turn-metadata", makeTurnMeta())
 	applyCodexFingerprintHeaders(hA, idsA)
 
@@ -279,11 +281,15 @@ func TestApplyCodexFingerprintHeaders_SessionMode_DifferentClients(t *testing.T)
 	clientB.Set("session-id", "client-B")
 	idsB := resolveCodexFingerprintIDsFromRequest(account, clientB)
 	hB := http.Header{}
+	hB.Set("conversation_id", "conv-B")
 	hB.Set("x-codex-turn-metadata", makeTurnMeta())
 	applyCodexFingerprintHeaders(hB, idsB)
 
 	assert.Equal(t, hA.Get("session-id"), hB.Get("session-id"), "session_id 应相同")
 	assert.NotEqual(t, hA.Get("thread-id"), hB.Get("thread-id"), "不同客户端 thread_id 应不同")
+	assert.NotEqual(t, hA.Get("conversation_id"), hB.Get("conversation_id"), "session 模式不同对话的 conversation_id 应随 thread_id 保持独立")
+	assert.Equal(t, hA.Get("thread-id"), hA.Get("conversation_id"))
+	assert.Equal(t, hB.Get("thread-id"), hB.Get("conversation_id"))
 	assert.NotEqual(t, hA.Get("x-codex-window-id"), hB.Get("x-codex-window-id"), "不同客户端 window_id 应不同")
 	assert.Equal(t, hA.Get("x-codex-installation-id"), hB.Get("x-codex-installation-id"))
 }
@@ -548,11 +554,11 @@ func TestExtractClientSessionID(t *testing.T) {
 			h.Set("session_id", "underscore-form")
 			return h
 		}(), "underscore-form"},
-		{"回退到 conversation_id", func() http.Header {
+		{"仅带 conversation_id 不影响 extractClientSessionID（保持 off 模式与通用会话缓存语义）", func() http.Header {
 			h := http.Header{}
 			h.Set("conversation_id", "conv-form")
 			return h
-		}(), "conv-form"},
+		}(), ""},
 		{"都没有", http.Header{}, ""},
 	}
 	for _, tt := range tests {
@@ -562,20 +568,172 @@ func TestExtractClientSessionID(t *testing.T) {
 	}
 }
 
+func TestExtractCodexFingerprintClientSessionID(t *testing.T) {
+	tests := []struct {
+		name     string
+		headers  http.Header
+		expected string
+	}{
+		{"nil headers", nil, ""},
+		{"session-id 优先", func() http.Header {
+			h := http.Header{}
+			h.Set("session-id", "hyphen-form")
+			h.Set("session_id", "underscore-form")
+			h.Set("conversation_id", "conv-form")
+			return h
+		}(), "hyphen-form"},
+		{"session_id 次之", func() http.Header {
+			h := http.Header{}
+			h.Set("session_id", "underscore-form")
+			h.Set("conversation_id", "conv-form")
+			return h
+		}(), "underscore-form"},
+		{"回退到 conversation_id", func() http.Header {
+			h := http.Header{}
+			h.Set("conversation_id", "conv-form")
+			return h
+		}(), "conv-form"},
+		{"都没有", http.Header{}, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, extractCodexFingerprintClientSessionID(tt.headers))
+		})
+	}
+
+	// off 模式下的账号级 prompt_cache_key（经过 codexClientSessionID）不得因仅带 conversation_id 而改变。
+	acctOff := newTestOAuthAccount(4298, map[string]any{codexFingerprintModeExtraKey: "off"})
+	reqA := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	reqA.Header.Set("conversation_id", "conv-only")
+	cA, _ := gin.CreateTestContext(httptest.NewRecorder())
+	cA.Request = reqA
+	assert.Equal(t, "", codexClientSessionID(cA))
+	assert.Equal(t, "prompt-cache", codexPromptCacheKeyKind("conv-only", "", codexClientSessionID(cA)))
+	bodyOut, _, err := applyCodexAccountIdentityClientMetadataRaw([]byte(`{"prompt_cache_key":"conv-only"}`), acctOff, 7, codexClientSessionID(cA))
+	require.NoError(t, err)
+	assert.Equal(t, scopeCodexAccountIdentityValue(acctOff, 7, "prompt-cache", "conv-only"), gjson.GetBytes(bodyOut, "prompt_cache_key").String())
+}
+
+func TestNeedsCodexFingerprintBodySessionFallback(t *testing.T) {
+	acctOff := newTestOAuthAccount(4301, map[string]any{codexFingerprintModeExtraKey: "off"})
+	acctDevice := newTestOAuthAccount(4302, map[string]any{codexFingerprintModeExtraKey: "device"})
+	acctSession := newTestOAuthAccount(4303, map[string]any{codexFingerprintModeExtraKey: "session"})
+	acctFull := newTestOAuthAccount(4304, map[string]any{codexFingerprintModeExtraKey: "full"})
+
+	assert.False(t, needsCodexFingerprintBodySessionFallback(nil, http.Header{}))
+	assert.False(t, needsCodexFingerprintBodySessionFallback(acctOff, http.Header{}))
+	assert.False(t, needsCodexFingerprintBodySessionFallback(acctDevice, http.Header{}))
+	assert.False(t, needsCodexFingerprintBodySessionFallback(acctFull, http.Header{}))
+	assert.True(t, needsCodexFingerprintBodySessionFallback(acctSession, http.Header{}))
+
+	for _, hdrName := range []string{"session-id", "session_id", "conversation_id"} {
+		h := http.Header{}
+		h.Set(hdrName, "present")
+		assert.False(t, needsCodexFingerprintBodySessionFallback(acctSession, h), "present %s should skip body fallback", hdrName)
+	}
+}
+
+func TestExtractCodexClientSessionFallback_MapAndRawParity(t *testing.T) {
+	cases := []struct {
+		name     string
+		raw      string
+		want     string
+		buildMap func() map[string]any
+	}{
+		{
+			name: "only prompt_cache_key",
+			raw:  `{"prompt_cache_key":"pcache-only"}`,
+			want: "pcache-only",
+		},
+		{
+			name: "client_metadata session_id takes precedence over prompt_cache_key",
+			raw:  `{"prompt_cache_key":"pcache-val","client_metadata":{"session_id":"meta-sess"}}`,
+			want: "meta-sess",
+		},
+		{
+			name: "whitespace client_metadata session_id falls back to prompt_cache_key",
+			raw:  `{"prompt_cache_key":"pcache-val","client_metadata":{"session_id":"   "}}`,
+			want: "pcache-val",
+		},
+		{
+			name: "non-string fields ignored",
+			raw:  `{"prompt_cache_key":123,"client_metadata":{"session_id":true}}`,
+			want: "",
+		},
+		{
+			name: "map[string]string client_metadata supported on map helper",
+			raw:  `{"prompt_cache_key":"pcache-val","client_metadata":{"session_id":"str-map-sess"}}`,
+			want: "str-map-sess",
+			buildMap: func() map[string]any {
+				return map[string]any{
+					"prompt_cache_key": "pcache-val",
+					"client_metadata":  map[string]string{"session_id": "str-map-sess"},
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			rawBytes := []byte(tc.raw)
+			gotRaw := extractCodexClientSessionFallbackFromRaw(rawBytes)
+			assert.Equal(t, tc.want, gotRaw)
+
+			// Verify returned string is cloned and unaffected if caller mutates rawBytes.
+			for i := range rawBytes {
+				rawBytes[i] = ' '
+			}
+			assert.Equal(t, tc.want, gotRaw)
+
+			var m map[string]any
+			if tc.buildMap != nil {
+				m = tc.buildMap()
+			} else {
+				require.NoError(t, json.Unmarshal([]byte(tc.raw), &m))
+			}
+			assert.Equal(t, tc.want, extractCodexClientSessionFallbackFromMap(m))
+		})
+	}
+
+	assert.Equal(t, "", extractCodexClientSessionFallbackFromRaw(nil))
+	assert.Equal(t, "", extractCodexClientSessionFallbackFromRaw([]byte(`[1,2,3]`)))
+	assert.Equal(t, "", extractCodexClientSessionFallbackFromRaw([]byte(`"scalar"`)))
+	assert.Equal(t, "", extractCodexClientSessionFallbackFromRaw([]byte(`not-json`)))
+	assert.Equal(t, "", extractCodexClientSessionFallbackFromMap(nil))
+}
+
 func TestResolveCodexFingerprintIDsFromRequestWithFallback_SessionMode(t *testing.T) {
 	account := newTestOAuthAccount(4299, map[string]any{codexFingerprintModeExtraKey: "session"})
 
-	idsA := resolveCodexFingerprintIDsFromRequestWithFallback(account, http.Header{}, "body-session-a")
-	idsB := resolveCodexFingerprintIDsFromRequestWithFallback(account, http.Header{}, "body-session-b")
+	idsA := resolveCodexFingerprintIDsFromRequestWithFallback(account, http.Header{}, 0, "body-session-a")
+	idsB := resolveCodexFingerprintIDsFromRequestWithFallback(account, http.Header{}, 0, "body-session-b")
 	require.NotNil(t, idsA)
 	require.NotNil(t, idsB)
 	assert.Equal(t, idsA.sessionID, idsB.sessionID)
 	assert.NotEqual(t, idsA.threadID, idsB.threadID, "无会话头时应通过 body 回退区分不同对话的 thread_id")
 	assert.NotEqual(t, idsA.windowID, idsB.windowID)
 
+	// M-1: 不同 API Key 传入相同自定义 prompt_cache_key 时，body 回退派生的 thread_id 必须隔离。
+	idsKey10 := resolveCodexFingerprintIDsFromRequestWithFallback(account, http.Header{}, 10, "shared-custom-key")
+	idsKey20 := resolveCodexFingerprintIDsFromRequestWithFallback(account, http.Header{}, 20, "shared-custom-key")
+	require.NotNil(t, idsKey10)
+	require.NotNil(t, idsKey20)
+	assert.NotEqual(t, idsKey10.threadID, idsKey20.threadID, "不同 API Key 使用同一自定义 key 时 thread_id 必须隔离")
+	assert.NotEqual(t, idsKey10.threadID, idsA.threadID)
+
+	// 请求头中的 conversation_id 作为会话头来源直接派生，不混入 apiKeyID（两侧一致）。
+	convHdr := http.Header{}
+	convHdr.Set("conversation_id", "conv-header-only")
+	idsConv10 := resolveCodexFingerprintIDsFromRequestWithFallback(account, convHdr, 10, "body-session-a")
+	idsConv20 := resolveCodexFingerprintIDsFromRequestWithFallback(account, convHdr, 20, "body-session-b")
+	require.NotNil(t, idsConv10)
+	require.NotNil(t, idsConv20)
+	assert.Equal(t, resolveConvergedThreadID(testCodexFingerprintSeed, "conv-header-only"), idsConv10.threadID)
+	assert.Equal(t, idsConv10.threadID, idsConv20.threadID)
+
 	hdr := http.Header{}
 	hdr.Set("session-id", "header-session-priority")
-	idsHdr := resolveCodexFingerprintIDsFromRequestWithFallback(account, hdr, "body-session-a")
+	idsHdr := resolveCodexFingerprintIDsFromRequestWithFallback(account, hdr, 10, "body-session-a")
 	require.NotNil(t, idsHdr)
 	assert.Equal(t, resolveConvergedThreadID(testCodexFingerprintSeed, "header-session-priority"), idsHdr.threadID)
 }
@@ -949,7 +1107,7 @@ func TestBuildUpstreamRequestOpenAIPassthrough_AppliesStagedFingerprint(t *testi
 	stageCodexFingerprintIDs(cWithConv, ids)
 	reqWithConv, err := svc.buildUpstreamRequestOpenAIPassthrough(context.Background(), cWithConv, account, body, "test-token")
 	require.NoError(t, err)
-	assert.Equal(t, ids.sessionID, reqWithConv.Header.Get("conversation_id"), "携带 conversation_id 时应与收敛后的 session_id 一致")
+	assert.Equal(t, ids.threadID, reqWithConv.Header.Get("conversation_id"), "session 模式下携带 conversation_id 时应与 thread_id 对齐")
 }
 
 func TestBuildUpstreamRequestOpenAIPassthrough_OffModeKeepsIsolatedSession(t *testing.T) {
