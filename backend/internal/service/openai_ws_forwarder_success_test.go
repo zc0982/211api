@@ -1152,11 +1152,14 @@ func TestOpenAIGatewayService_Forward_WSv2_CodexFingerprintHandshakeBodyParityAn
 	require.Equal(t, wantInstall, captureDialer.lastHeaders.Get("x-codex-installation-id"))
 	require.Equal(t, wantSession, captureDialer.lastHeaders.Get("session-id"))
 	require.Equal(t, wantSession, captureDialer.lastHeaders.Get("session_id"))
+	require.Empty(t, captureDialer.lastHeaders.Get("conversation_id"))
 	require.Equal(t, wantThread, captureDialer.lastHeaders.Get("thread-id"))
 	require.Equal(t, wantThread, captureDialer.lastHeaders.Get("x-client-request-id"))
 	require.Equal(t, wantThread+":0", captureDialer.lastHeaders.Get("x-codex-window-id"))
 
-	require.Equal(t, wantSession, gjson.Get(payloadJSON, "prompt_cache_key").String())
+	wantCacheKey := scopeCodexAccountIdentityValue(account, 0, "session", "body-session")
+	require.Equal(t, wantCacheKey, gjson.Get(payloadJSON, "prompt_cache_key").String())
+	require.NotEqual(t, wantSession, gjson.Get(payloadJSON, "prompt_cache_key").String())
 	require.Equal(t, wantInstall, gjson.Get(payloadJSON, "client_metadata.x-codex-installation-id").String())
 	require.Equal(t, wantSession, gjson.Get(payloadJSON, "client_metadata.session_id").String())
 	require.Equal(t, wantThread, gjson.Get(payloadJSON, "client_metadata.thread_id").String())
@@ -1174,6 +1177,88 @@ func TestOpenAIGatewayService_Forward_WSv2_CodexFingerprintHandshakeBodyParityAn
 		gjson.Get(bodyTurnMetadata, "turn_started_at_unix_ms").Int(),
 		gjson.Get(headerTurnMetadata, "turn_started_at_unix_ms").Int(),
 	)
+}
+
+func TestOpenAIGatewayService_Forward_WSv2_CodexFingerprintSessionModeBodyFallback(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	account := newTestOAuthAccount(4406, map[string]any{
+		codexFingerprintModeExtraKey:      "session",
+		"responses_websockets_v2_enabled": true,
+	})
+	account.Name = "oauth-ws-fp-fallback"
+	account.Status = StatusActive
+	account.Schedulable = true
+	account.Concurrency = 1
+	account.Credentials = map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-acc"}
+
+	seed, ok := codexFingerprintSeed(account.Extra)
+	require.True(t, ok)
+	wantSession := resolveConvergedSessionID(seed)
+
+	runChat := func(apiKeyID int64, chatID string) (http.Header, string) {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		if apiKeyID > 0 {
+			c.Set("api_key", &APIKey{ID: apiKeyID})
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/openai/v1/responses", nil)
+		c.Request.Header.Set("User-Agent", "codex_cli_rs/0.144.1")
+		c.Request.Header.Set("originator", "codex_cli_rs")
+		// Intentionally omit session-id / session_id / conversation_id headers.
+
+		cfg := &config.Config{}
+		cfg.Security.URLAllowlist.Enabled = false
+		cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+		cfg.Gateway.OpenAIWS.Enabled = true
+		cfg.Gateway.OpenAIWS.OAuthEnabled = true
+		cfg.Gateway.OpenAIWS.APIKeyEnabled = true
+		cfg.Gateway.OpenAIWS.ResponsesWebsocketsV2 = true
+		cfg.Gateway.OpenAIWS.MaxConnsPerAccount = 1
+		cfg.Gateway.OpenAIWS.MinIdlePerAccount = 0
+		cfg.Gateway.OpenAIWS.MaxIdlePerAccount = 1
+
+		captureConn := &openAIWSCaptureConn{
+			events: [][]byte{
+				[]byte(`{"type":"response.completed","response":{"id":"resp_ws_fb","model":"gpt-5.2","usage":{"input_tokens":2,"output_tokens":1}}}`),
+			},
+		}
+		captureDialer := &openAIWSCaptureDialer{conn: captureConn}
+		pool := newOpenAIWSConnPool(cfg)
+		pool.setClientDialerForTest(captureDialer)
+
+		svc := &OpenAIGatewayService{
+			cfg:              cfg,
+			httpUpstream:     &httpUpstreamRecorder{},
+			cache:            &stubGatewayCache{},
+			openaiWSResolver: NewOpenAIWSProtocolResolver(cfg),
+			toolCorrector:    NewCodexToolCorrector(),
+			openaiWSPool:     pool,
+		}
+		body := []byte(`{"model":"gpt-5.2","stream":true,"prompt_cache_key":"` + chatID + `","client_metadata":{"session_id":"` + chatID + `"},"input":[{"type":"input_text","text":"hi"}]}`)
+		_, err := svc.Forward(context.Background(), c, account, body)
+		require.NoError(t, err)
+		require.NotNil(t, captureConn.lastWrite)
+		return captureDialer.lastHeaders, requestToJSONString(captureConn.lastWrite)
+	}
+
+	hdrA, payloadA := runChat(55, "ws-chat-a")
+	hdrB, payloadB := runChat(55, "ws-chat-b")
+	hdrOtherKey, _ := runChat(66, "ws-chat-a")
+
+	require.Equal(t, wantSession, hdrA.Get("session_id"))
+	require.Equal(t, wantSession, hdrB.Get("session_id"))
+	require.Empty(t, hdrA.Get("conversation_id"))
+	require.NotEqual(t, hdrA.Get("thread-id"), hdrB.Get("thread-id"))
+	require.NotEqual(t, hdrA.Get("x-client-request-id"), hdrB.Get("x-client-request-id"))
+	require.NotEqual(t, hdrA.Get("thread-id"), hdrOtherKey.Get("thread-id"))
+
+	// 头体一致且 prompt_cache_key 按账号与 API Key 隔离
+	require.Equal(t, hdrA.Get("thread-id"), gjson.Get(payloadA, "client_metadata.thread_id").String())
+	require.Equal(t, hdrB.Get("thread-id"), gjson.Get(payloadB, "client_metadata.thread_id").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(account, 55, "session", "ws-chat-a"), gjson.Get(payloadA, "prompt_cache_key").String())
+	require.Equal(t, scopeCodexAccountIdentityValue(account, 55, "session", "ws-chat-b"), gjson.Get(payloadB, "prompt_cache_key").String())
+	require.NotEqual(t, gjson.Get(payloadA, "prompt_cache_key").String(), gjson.Get(payloadB, "prompt_cache_key").String())
 }
 
 func TestOpenAIGatewayService_Forward_WSv2_ResponseDoneUsageParsed(t *testing.T) {

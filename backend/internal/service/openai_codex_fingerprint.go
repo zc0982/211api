@@ -20,7 +20,43 @@ import (
 // 由 Forward（非透传）或 forwardOpenAIPassthrough（透传）解析后写入，请求
 // 构造器读取用于出站头改写——请求体与出站头必须共享同一份 IDs，保证
 // turn_id 等随机字段一致。
-const codexFingerprintIDsContextKey = "codex_fingerprint_ids"
+const (
+	codexFingerprintIDsContextKey             = "codex_fingerprint_ids"
+	codexFingerprintSessionFallbackContextKey = "codex_fingerprint_session_fallback"
+)
+
+type codexFingerprintStagedFallback struct {
+	value string
+}
+
+// stageCodexFingerprintClientSessionFallback 将入口（改写账号命名空间前）提取的
+// 会话回退值暂存到 gin context，供随后的 HTTP bridge 回合消费。
+// 必须无条件覆写：避免并发/连续回合或 failover 残留旧值。
+func stageCodexFingerprintClientSessionFallback(c *gin.Context, fallback string) {
+	if c != nil {
+		c.Set(codexFingerprintSessionFallbackContextKey, codexFingerprintStagedFallback{
+			value: strings.TrimSpace(fallback),
+		})
+	}
+}
+
+// consumeCodexFingerprintClientSessionFallback 读取并消费入口暂存的会话回退值。
+// 消费后立即以 nil 覆写清零（经 Gin 内置锁保护），防止跨 turn 或 failover 泄漏。
+func consumeCodexFingerprintClientSessionFallback(c *gin.Context) (string, bool) {
+	if c == nil {
+		return "", false
+	}
+	value, ok := c.Get(codexFingerprintSessionFallbackContextKey)
+	if !ok {
+		return "", false
+	}
+	c.Set(codexFingerprintSessionFallbackContextKey, nil)
+	staged, ok := value.(codexFingerprintStagedFallback)
+	if !ok {
+		return "", false
+	}
+	return staged.value, true
+}
 
 // stageCodexFingerprintIDs 将本 attempt 解析出的收敛 ID 暂存到 gin context。
 // 必须无条件覆写（含 nil）：failover 从收敛账号切到 off 账号时，上一账号的
@@ -259,19 +295,16 @@ func resolveConvergedThreadID(seed, clientSessionID string) string {
 
 // codexFingerprintIDs 收敛后的完整 ID 集合。
 // 由 resolveCodexFingerprintIDs 一次性生成，同一个实例在头改写和体改写之间共享，
-// 确保所有载体中的 turn_id 等随机字段一致。体改写时还会补记原始
-// client_metadata.session_id，用于识别 root prompt_cache_key 的默认值。
+// 确保所有载体中的 turn_id 等随机字段一致。
 type codexFingerprintIDs struct {
-	accountID                     int64
-	mode                          codexFingerprintMode
-	installationID                string
-	sessionID                     string
-	threadID                      string
-	turnID                        string
-	windowID                      string
-	turnStartedAtUnixMs           int64
-	originalBodySessionID         string
-	originalBodySessionIDCaptured bool
+	accountID           int64
+	mode                codexFingerprintMode
+	installationID      string
+	sessionID           string
+	threadID            string
+	turnID              string
+	windowID            string
+	turnStartedAtUnixMs int64
 }
 
 // resolveCodexFingerprintIDs 按收敛模式计算出站 ID 集合。
@@ -328,16 +361,93 @@ func resolveCodexFingerprintIDs(account *Account, clientSessionID string, mode c
 // 优先取 session-id（连字符形式，Codex CLI 标准），回退到 session_id（下划线形式）。
 // 返回的值尚未被 isolateOpenAISessionID 改写，是客户端的真实标识。
 func extractClientSessionID(h http.Header) string {
+	if h == nil {
+		return ""
+	}
 	if v := strings.TrimSpace(h.Get("session-id")); v != "" {
 		return v
 	}
 	return strings.TrimSpace(h.Get("session_id"))
 }
 
+// extractCodexFingerprintClientSessionID 仅供 Codex 指纹收敛读取客户端会话标识：
+// 在 session-id / session_id 之外额外回退到 conversation_id，而不影响
+// extractClientSessionID（及依赖它的 off 模式与 /v1/chat/completions 缓存键）。
+func extractCodexFingerprintClientSessionID(h http.Header) string {
+	if v := extractClientSessionID(h); v != "" {
+		return v
+	}
+	if h == nil {
+		return ""
+	}
+	return strings.TrimSpace(h.Get("conversation_id"))
+}
+
+func needsCodexFingerprintBodySessionFallback(account *Account, clientHeaders http.Header) bool {
+	if account == nil || account.GetCodexFingerprintMode() != codexFingerprintSession {
+		return false
+	}
+	return extractCodexFingerprintClientSessionID(clientHeaders) == ""
+}
+
+func extractCodexClientSessionFallbackFromMap(reqBody map[string]any) string {
+	if reqBody == nil {
+		return ""
+	}
+	switch metadata := reqBody["client_metadata"].(type) {
+	case map[string]any:
+		if raw, ok := metadata["session_id"].(string); ok {
+			if v := strings.TrimSpace(raw); v != "" {
+				return v
+			}
+		}
+	case map[string]string:
+		if v := strings.TrimSpace(metadata["session_id"]); v != "" {
+			return v
+		}
+	}
+	if raw, ok := reqBody["prompt_cache_key"].(string); ok {
+		return strings.TrimSpace(raw)
+	}
+	return ""
+}
+
+func extractCodexClientSessionFallbackFromRaw(body []byte) string {
+	if len(body) == 0 {
+		return ""
+	}
+	// 透传/bridge 热路径复用只读视图并克隆提取到的短字符串，
+	// 既避免整包复制请求体，也不持有原始缓冲引用。
+	root := parseRawJSONView(body)
+	if !root.IsObject() {
+		return ""
+	}
+	if session := root.Get("client_metadata.session_id"); session.Type == gjson.String {
+		if v := strings.TrimSpace(session.String()); v != "" {
+			return strings.Clone(v)
+		}
+	}
+	if cacheKey := root.Get("prompt_cache_key"); cacheKey.Type == gjson.String {
+		if v := strings.TrimSpace(cacheKey.String()); v != "" {
+			return strings.Clone(v)
+		}
+	}
+	return ""
+}
+
 // resolveCodexFingerprintIDsFromRequest 从客户端原始请求头中提取 session-id，
 // 结合账号配置一次性解析收敛 ID 集合。调用方应将返回的 ids 同时传给
 // applyCodexFingerprintHeaders 和 applyCodexFingerprintClientMetadata。
 func resolveCodexFingerprintIDsFromRequest(account *Account, clientHeaders http.Header) *codexFingerprintIDs {
+	return resolveCodexFingerprintIDsFromRequestWithFallback(account, clientHeaders, 0, "")
+}
+
+// resolveCodexFingerprintIDsFromRequestWithFallback 在请求头未携带会话标识时，
+// 允许使用调用方从原始请求体（改写前）提取的会话标识回退，避免 session 模式因缺失
+// session-id 请求头而静默退化为全对话共用同一 thread_id。
+// 使用请求体回退时会混入 apiKeyID（>0 时），防止不同 API Key 传入相同自定义
+// prompt_cache_key 时碰撞到同一 thread_id。
+func resolveCodexFingerprintIDsFromRequestWithFallback(account *Account, clientHeaders http.Header, apiKeyID int64, fallbackSessionID string) *codexFingerprintIDs {
 	if account == nil {
 		return nil
 	}
@@ -345,9 +455,15 @@ func resolveCodexFingerprintIDsFromRequest(account *Account, clientHeaders http.
 	if mode == codexFingerprintOff {
 		return nil
 	}
-	clientSessionID := ""
-	if clientHeaders != nil {
-		clientSessionID = extractClientSessionID(clientHeaders)
+	clientSessionID := extractCodexFingerprintClientSessionID(clientHeaders)
+	if clientSessionID == "" {
+		if fb := strings.TrimSpace(fallbackSessionID); fb != "" {
+			if apiKeyID > 0 {
+				clientSessionID = fmt.Sprintf("apikey:%d:%s", apiKeyID, fb)
+			} else {
+				clientSessionID = fb
+			}
+		}
 	}
 	return resolveCodexFingerprintIDs(account, clientSessionID, mode)
 }
@@ -372,9 +488,14 @@ func applyCodexFingerprintHeaders(h http.Header, ids *codexFingerprintIDs) {
 	// session / full 模式：改写所有相关头
 	h.Set("x-codex-window-id", ids.windowID)
 	h.Set("x-client-request-id", ids.threadID)
-	// 连字符形式和下划线形式都改写，保证一致
+	// 连字符形式和下划线形式都改写，保证一致；conversation_id 是对话级标识，
+	// 非空时对齐为 ids.threadID：full 模式下 threadID == sessionID 行为不变，
+	// session 模式下保持每对话独立，避免原本按对话区分的标识被压成账号级共用。
 	h.Set("session-id", ids.sessionID)
 	h.Set("session_id", ids.sessionID)
+	if strings.TrimSpace(h.Get("conversation_id")) != "" {
+		h.Set("conversation_id", ids.threadID)
+	}
 	h.Set("thread-id", ids.threadID)
 
 	rewriteCodexTurnMetadataFields(h, map[string]any{
@@ -411,26 +532,23 @@ func rewriteCodexTurnMetadataFields(h http.Header, fields map[string]any) {
 
 // applyCodexFingerprintClientMetadata 按预计算的收敛 ID 改写请求体中的 client_metadata。
 // 使用与头改写相同的 ids 实例，确保 turn_id 等随机字段一致。
+// prompt_cache_key 必须保持每对话独立（由前序账号命名空间按 API Key + 会话隔离），
+// 绝不改写为账号级固定值，避免多用户/新旧对话跨会话缓存互串及单次安全锁定波及整个账号。
 func applyCodexFingerprintClientMetadata(reqBody map[string]any, ids *codexFingerprintIDs) bool {
 	if reqBody == nil || ids == nil {
 		return false
 	}
 
-	captureCodexFingerprintOriginalBodySessionID(ids, reqBody["client_metadata"])
 	existing, _ := reqBody["client_metadata"].(map[string]any)
 	if existing == nil {
 		existing = make(map[string]any)
 	}
 
-	modified := false
 	if applyCodexFingerprintToClientMetadataMap(existing, ids) {
 		reqBody["client_metadata"] = existing
-		modified = true
+		return true
 	}
-	if applyCodexFingerprintPromptCacheKey(reqBody, ids) {
-		modified = true
-	}
-	return modified
+	return false
 }
 
 // applyCodexFingerprintToClientMetadataMap 是 client_metadata 改写的共享核心，
@@ -472,66 +590,12 @@ func applyCodexFingerprintToClientMetadataMap(existing map[string]any, ids *code
 	return true
 }
 
-func captureCodexFingerprintOriginalBodySessionID(ids *codexFingerprintIDs, clientMetadata any) {
-	if ids == nil || ids.originalBodySessionIDCaptured {
-		return
-	}
-	ids.originalBodySessionIDCaptured = true
-	if clientMetadata == nil {
-		return
-	}
-	switch metadata := clientMetadata.(type) {
-	case map[string]any:
-		if sessionID, ok := metadata["session_id"].(string); ok {
-			ids.originalBodySessionID = strings.TrimSpace(sessionID)
-		}
-	case map[string]string:
-		ids.originalBodySessionID = strings.TrimSpace(metadata["session_id"])
-	}
-}
-
-func captureCodexFingerprintOriginalBodySessionIDRaw(ids *codexFingerprintIDs, value gjson.Result) {
-	if ids == nil || ids.originalBodySessionIDCaptured {
-		return
-	}
-	ids.originalBodySessionIDCaptured = true
-	if value.Exists() && value.Type == gjson.String {
-		ids.originalBodySessionID = strings.TrimSpace(value.String())
-	}
-}
-
-func shouldRewriteCodexFingerprintPromptCacheKey(ids *codexFingerprintIDs, promptCacheKey string) bool {
-	if ids == nil || !ids.originalBodySessionIDCaptured || ids.originalBodySessionID == "" || ids.sessionID == "" {
-		return false
-	}
-	if ids.mode != codexFingerprintSession && ids.mode != codexFingerprintFull {
-		return false
-	}
-	return promptCacheKey == ids.originalBodySessionID
-}
-
-func applyCodexFingerprintPromptCacheKey(reqBody map[string]any, ids *codexFingerprintIDs) bool {
-	if reqBody == nil {
-		return false
-	}
-	promptCacheKey, ok := reqBody["prompt_cache_key"].(string)
-	if !ok || strings.TrimSpace(promptCacheKey) == "" || !shouldRewriteCodexFingerprintPromptCacheKey(ids, promptCacheKey) {
-		return false
-	}
-	if promptCacheKey == ids.sessionID {
-		return false
-	}
-	reqBody["prompt_cache_key"] = ids.sessionID
-	return true
-}
-
 // applyCodexFingerprintClientMetadataRaw 在原始 JSON 字节上改写 client_metadata，
 // 供透传路径使用——透传是热路径，禁止对可能高达数十 MB 的 body 做全量
 // Unmarshal（见 forwardOpenAIPassthrough 的轻量提取注释）。实现为：gjson 提取
 // client_metadata 小对象单独解码，经共享核心改写后 sjson 一次性拼回，body
-// 其余字节原样保留；root prompt_cache_key 仅在可证明是 body session 默认值时
-// 做标量改写。语义与 applyCodexFingerprintClientMetadata 逐点一致（含
-// "非对象值整体替换为收敛集合"的行为）。
+// 其余字节原样保留（含 prompt_cache_key，保持每对话独立）。语义与
+// applyCodexFingerprintClientMetadata 逐点一致（含"非对象值整体替换为收敛集合"的行为）。
 func applyCodexFingerprintClientMetadataRaw(body []byte, ids *codexFingerprintIDs) ([]byte, bool, error) {
 	if len(body) == 0 || ids == nil {
 		return body, false, nil
@@ -540,44 +604,28 @@ func applyCodexFingerprintClientMetadataRaw(body []byte, ids *codexFingerprintID
 	// sjson 在这类根上写字段会改写整体结构，直接放行保持原样。
 	root := gjson.ParseBytes(body)
 	if !root.IsObject() {
-		captureCodexFingerprintOriginalBodySessionIDRaw(ids, gjson.Result{})
 		return body, false, nil
 	}
 
 	existing := map[string]any{}
 	if cm := gjson.GetBytes(body, "client_metadata"); cm.IsObject() {
-		captureCodexFingerprintOriginalBodySessionIDRaw(ids, gjson.GetBytes(body, "client_metadata.session_id"))
 		if err := json.Unmarshal([]byte(cm.Raw), &existing); err != nil {
 			return body, false, fmt.Errorf("decode client_metadata for fingerprint: %w", err)
 		}
-	} else {
-		captureCodexFingerprintOriginalBodySessionIDRaw(ids, gjson.Result{})
 	}
 
-	next := body
-	modified := false
 	if applyCodexFingerprintToClientMetadataMap(existing, ids) {
 		raw, err := json.Marshal(existing)
 		if err != nil {
 			return body, false, fmt.Errorf("encode converged client_metadata: %w", err)
 		}
-		var setErr error
-		next, setErr = sjson.SetRawBytes(body, "client_metadata", raw)
+		next, setErr := sjson.SetRawBytes(body, "client_metadata", raw)
 		if setErr != nil {
 			return body, false, fmt.Errorf("splice converged client_metadata: %w", setErr)
 		}
-		modified = true
+		return next, true, nil
 	}
-	promptCacheKey := gjson.GetBytes(body, "prompt_cache_key")
-	if promptCacheKey.Exists() && promptCacheKey.Type == gjson.String && strings.TrimSpace(promptCacheKey.String()) != "" && shouldRewriteCodexFingerprintPromptCacheKey(ids, promptCacheKey.String()) {
-		rewritten, err := sjson.SetBytes(next, "prompt_cache_key", ids.sessionID)
-		if err != nil {
-			return body, false, fmt.Errorf("splice converged prompt_cache_key: %w", err)
-		}
-		next = rewritten
-		modified = true
-	}
-	return next, modified, nil
+	return body, false, nil
 }
 
 // rewriteClientMetadataEmbeddedTurnMetadata 改写 client_metadata 中内嵌的
