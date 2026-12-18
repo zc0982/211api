@@ -160,7 +160,11 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/user/__tests__/PlatformUsageBreakdown.spec.ts \
 	src/components/account/__tests__/OllamaCloudUsageCell.spec.ts \
 	src/utils/__tests__/ccswitchImport.spec.ts \
-	src/components/account/__tests__/openaiServiceTierBilling.spec.ts
+	src/components/account/__tests__/openaiServiceTierBilling.spec.ts \
+	src/components/admin/usage/__tests__/UsageCleanupPreview.spec.ts \
+	src/router/__tests__/payment-result-title.spec.ts \
+	src/views/__tests__/KeyUsageView.spec.ts \
+	src/views/admin/__tests__/ChannelsView.videoReadBridge.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend
