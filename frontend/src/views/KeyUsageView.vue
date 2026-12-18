@@ -610,6 +610,7 @@ function triggerRingAnimation(items: RingItem[]) {
         const targets = items.map(item => item.isBalance ? 0 : item.pct)
 
         function tick() {
+          if (ringAnimationDisposed) return
           const elapsed = performance.now() - startTime
           const p = Math.min(elapsed / duration, 1)
           const ease = 1 - Math.pow(1 - p, 3)
@@ -939,7 +940,7 @@ async function queryKey() {
 
     // Trigger ring animations after DOM update
     nextTick(() => {
-      triggerRingAnimation(ringItems.value)
+      if (!ringAnimationDisposed) triggerRingAnimation(ringItems.value)
     })
 
     appStore.showSuccess(t('keyUsage.querySuccess'))

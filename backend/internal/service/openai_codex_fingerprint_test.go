@@ -1146,3 +1146,40 @@ func TestApplyCodexFingerprintClientMetadataRaw_NonObjectBodyUntouched(t *testin
 		assert.Equal(t, []byte(body), out)
 	}
 }
+
+func TestCodexVideoReadBridge_SessionFingerprintUsesBodyFallback(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	account := newTestOAuthAccount(4399, map[string]any{codexFingerprintModeExtraKey: "session"})
+
+	prepare := func(apiKeyID int64, cacheKey string) (string, string) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		c.Set("api_key", &APIKey{ID: apiKeyID})
+		turnBody, err := json.Marshal(map[string]any{
+			"model":            "gpt-5.4",
+			"instructions":     "Answer briefly.",
+			"input":            "hi",
+			"prompt_cache_key": cacheKey,
+		})
+		require.NoError(t, err)
+
+		preparedBody, outCacheKey, _, _, err := svc.prepareOpenAIVideoTurnPayload(
+			context.Background(), c, account, turnBody, "gpt-5.4", "gpt-5.4", "gpt-5.4", true,
+		)
+		require.NoError(t, err)
+		return gjson.GetBytes(preparedBody, "client_metadata.thread_id").String(), outCacheKey
+	}
+
+	threadA, cacheA := prepare(101, "video-conv-alpha")
+	threadB, cacheB := prepare(101, "video-conv-beta")
+	threadOtherKey, cacheOtherKey := prepare(202, "video-conv-alpha")
+
+	require.NotEmpty(t, threadA)
+	require.NotEmpty(t, threadB)
+	require.NotEmpty(t, threadOtherKey)
+	assert.NotEqual(t, threadA, threadB, "不同 prompt_cache_key 在无 session-id 请求头时应产生独立 thread_id")
+	assert.NotEqual(t, threadA, threadOtherKey, "不同 apiKeyID 传入相同 prompt_cache_key 时应保持 thread_id 隔离")
+	assert.Equal(t, "video-conv-alpha", cacheA)
+	assert.Equal(t, "video-conv-beta", cacheB)
+	assert.Equal(t, "video-conv-alpha", cacheOtherKey)
+}
