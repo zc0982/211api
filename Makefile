@@ -164,7 +164,12 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/usage/__tests__/UsageCleanupPreview.spec.ts \
 	src/router/__tests__/payment-result-title.spec.ts \
 	src/views/__tests__/KeyUsageView.spec.ts \
-	src/views/admin/__tests__/ChannelsView.videoReadBridge.spec.ts
+	src/views/admin/__tests__/ChannelsView.videoReadBridge.spec.ts \
+	src/components/admin/__tests__/ErrorPassthroughRulesModal.description.spec.ts \
+	src/components/admin/__tests__/TLSFingerprintProfilesModal.description.spec.ts \
+	src/components/common/__tests__/VersionBadge.restart.spec.ts \
+	src/components/layout/__tests__/AppSidebar.channels.spec.ts \
+	src/views/admin/__tests__/ChannelsView.clearDescription.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend
