@@ -1296,6 +1296,9 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 		responseBody   string
 		retryAfter     string
 		wantStatus     int
+		wantType       string
+		wantCode       string
+		wantParam      string
 		wantMessage    string
 		wantRetryAfter string
 	}{
@@ -1337,21 +1340,41 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			wantMessage:  "Upstream service temporarily unavailable",
 		},
 		{
-			name:         "unstructured 4xx",
+			name:         "unstructured non-400 4xx",
+			statusCode:   http.StatusNotFound,
+			contentType:  "text/plain",
+			responseBody: `proxy secret-upstream.example rejected the request`,
+			wantStatus:   http.StatusNotFound,
+			wantMessage:  "Upstream request failed",
+		},
+		{
+			name:         "structured non-400 4xx stays sanitized",
+			statusCode:   http.StatusUnprocessableEntity,
+			contentType:  "application/json",
+			responseBody: `{"error":{"message":"secret-upstream.example invalid entity","type":"invalid_request_error","code":"upstream_secret_code","param":"private_field","internal_token":"sk-upstream-secret"},"rate_limit":{"remaining":0},"debug":{"admin":"root"}}`,
+			wantStatus:   http.StatusUnprocessableEntity,
+			wantMessage:  "Upstream request failed",
+		},
+		{
+			name:         "unstructured 400 falls back to deterministic rejected message",
 			statusCode:   http.StatusBadRequest,
 			contentType:  "text/plain",
 			responseBody: `proxy secret-upstream.example rejected the request`,
 			wantStatus:   http.StatusBadRequest,
-			wantMessage:  "Upstream request failed",
+			wantType:     openAIUpstreamClientErrorFallbackType,
+			wantMessage:  openAIUpstreamClientErrorFallbackMessage,
 		},
 		{
-			name:         "malicious valid json 4xx",
+			name:         "malicious valid json 400 strips extras and redacts upstream host",
 			statusCode:   http.StatusBadRequest,
 			contentType:  "application/json",
 			responseBody: `{"error":{"message":"secret-upstream.example invalid parameter","type":"invalid_request_error","code":"upstream_secret_code","param":"private_field","internal_token":"sk-upstream-secret"},"rate_limit":{"remaining":0,"reset":"internal-window"},"debug":{"admin":"root"},"redirect":"https://secret-upstream.example/admin"}`,
 			retryAfter:   "not-a-valid-delay",
 			wantStatus:   http.StatusBadRequest,
-			wantMessage:  "Upstream request failed",
+			wantType:     "invalid_request_error",
+			wantCode:     "upstream_secret_code",
+			wantParam:    "private_field",
+			wantMessage:  "[upstream] invalid parameter",
 		},
 	}
 
@@ -1420,11 +1443,26 @@ func TestOpenAIGatewayService_APIKeyPassthrough_RebuildsUpstreamErrors(t *testin
 			} {
 				require.Empty(t, rec.Header().Values(key), "sensitive upstream header %s must be dropped", key)
 			}
-			require.Equal(t, "upstream_error", gjson.Get(rec.Body.String(), "error.type").String())
+			wantType := tt.wantType
+			if wantType == "" {
+				wantType = "upstream_error"
+			}
+			require.Equal(t, wantType, gjson.Get(rec.Body.String(), "error.type").String())
 			require.Equal(t, tt.wantMessage, gjson.Get(rec.Body.String(), "error.message").String())
-			require.False(t, gjson.Get(rec.Body.String(), "error.code").Exists())
-			require.False(t, gjson.Get(rec.Body.String(), "error.param").Exists())
+			if tt.wantCode != "" {
+				require.Equal(t, tt.wantCode, gjson.Get(rec.Body.String(), "error.code").String())
+			} else {
+				require.False(t, gjson.Get(rec.Body.String(), "error.code").Exists())
+			}
+			if tt.wantParam != "" {
+				require.Equal(t, tt.wantParam, gjson.Get(rec.Body.String(), "error.param").String())
+			} else {
+				require.False(t, gjson.Get(rec.Body.String(), "error.param").Exists())
+			}
+			require.False(t, gjson.Get(rec.Body.String(), "error.internal_token").Exists())
 			require.False(t, gjson.Get(rec.Body.String(), "rate_limit").Exists())
+			require.False(t, gjson.Get(rec.Body.String(), "debug").Exists())
+			require.False(t, gjson.Get(rec.Body.String(), "redirect").Exists())
 			require.NotContains(t, rec.Body.String(), "secret-upstream.example")
 			require.NotContains(t, rec.Body.String(), "sk-upstream-secret")
 			require.NotContains(t, err.Error(), "secret-upstream.example")
@@ -1491,7 +1529,8 @@ func TestOpenAIGatewayService_APIKeyPassthrough_CompactErrorBeforeKeepaliveIsSin
 	require.Error(t, err)
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.True(t, gjson.Valid(rec.Body.String()))
-	require.Equal(t, "upstream_error", gjson.Get(rec.Body.String(), "error.type").String())
+	require.Equal(t, openAIUpstreamClientErrorFallbackType, gjson.Get(rec.Body.String(), "error.type").String())
+	require.Equal(t, "[upstream] invalid request", gjson.Get(rec.Body.String(), "error.message").String())
 	require.NotContains(t, rec.Body.String(), "event:")
 	require.NotContains(t, rec.Body.String(), ": keepalive")
 	require.NotContains(t, rec.Body.String(), "secret-upstream.example")
@@ -1531,7 +1570,7 @@ func TestOpenAIGatewayService_APIKeyPassthrough_CompactErrorAfterKeepaliveIsFail
 	require.Equal(t, "response.failed", events[0][0])
 	require.Equal(t, "failed", gjson.Get(events[0][1], "response.status").String())
 	require.Equal(t, "upstream_error", gjson.Get(events[0][1], "response.error.code").String())
-	require.Equal(t, "Upstream request failed", gjson.Get(events[0][1], "response.error.message").String())
+	require.Equal(t, "[upstream] invalid request", gjson.Get(events[0][1], "response.error.message").String())
 	require.NotContains(t, rec.Body.String(), "secret-upstream.example")
 }
 
