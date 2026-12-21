@@ -874,25 +874,6 @@ func writeOpenAIPassthroughErrorEnvelope(c *gin.Context, downstreamStatus int, u
 	c.Data(downstreamStatus, "application/json; charset=utf-8", body)
 }
 
-// isOpenAIInvalidEncryptedContentError 判断上游 400 错误是否为 Responses
-// reasoning/compaction 密文校验失败（invalid_encrypted_content）。
-// 该错误属于确定性请求失败，客户端需据此识别密文失效或验签失败。
-func isOpenAIInvalidEncryptedContentError(statusCode int, upstreamMsg string, body []byte) bool {
-	if statusCode != http.StatusBadRequest {
-		return false
-	}
-	code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(body)))
-	if code == "invalid_encrypted_content" {
-		return true
-	}
-	if code == "thinking_signature_invalid" {
-		lowerMsg := strings.ToLower(strings.TrimSpace(upstreamMsg))
-		return strings.Contains(lowerMsg, "encrypted content") &&
-			(strings.Contains(lowerMsg, "could not be verified") || strings.Contains(lowerMsg, "could not be decrypted"))
-	}
-	return false
-}
-
 // sanitizeOpenAIPassthroughClientErrorText 脱敏透传错误字段，除常规敏感参数外，
 // 若账号配置了自定义 base_url 或凭据（api_key/access_token），一并屏蔽，
 // 避免上游错误文案泄露真实上游地址或账号凭据。
@@ -1177,11 +1158,15 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 		return fmt.Errorf("upstream error: %d (passthrough rule matched)", resp.StatusCode)
 	}
 
-	// invalid_encrypted_content 与 context-window 超限均为确定性请求失败
-	// （shouldFailoverOpenAIPassthroughResponse 已保证不切号），客户端需要其
-	// error.code/param/message 做明确处理（如丢弃失效加密思考块或触发自动压缩）；
-	// 在净化信封内仅保留标准字段并脱敏，不暴露上游额外字段与敏感头。
-	if isOpenAIInvalidEncryptedContentError(resp.StatusCode, upstreamMsg, body) {
+	// 对齐非透传路径（openai_upstream_client_error.go）：走到这里说明
+	// shouldFailoverOpenAIPassthroughResponse 已判定该错误不可 failover。
+	// 上游确定性 400（含 ChatGPT 内部 {"detail":"..."}、invalid_encrypted_content、
+	// context_length_exceeded 等）在净化信封内仅保留标量且受长度限制的标准
+	// type/code/param 与脱敏消息（无消息时兜底 "Upstream rejected the request"），
+	// 不暴露上游扩展字段、账号凭据/主机名与敏感响应头，同时兼容 compact SSE 桥接。
+	// 非 400 的 context-window 错误仍保留兼容放行；其余 401/402/403/404/405/429/5xx
+	// 继续走严格脱敏（writeSanitizedOpenAIPassthroughError）。
+	if isOpenAIDeterministicClientError(resp.StatusCode) {
 		writeOpenAIPassthroughStructuredErrorEnvelope(
 			c,
 			resp.StatusCode,

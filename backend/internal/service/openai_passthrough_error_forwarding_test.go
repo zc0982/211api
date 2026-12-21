@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -487,17 +488,202 @@ func TestOpenAIGatewayService_APIKeyPassthrough_StructuredErrorHardening(t *test
 		require.Equal(t, "", openAIPassthroughClientErrorCode(nil, []byte(`{"error":{"code":{"k":"v"},"message":"{\"error\":{\"code\":\"inner_code\"}}"}}`)))
 	})
 
-	t.Run("ordinary 400 that merely mentions invalid_encrypted_content stays sanitized", func(t *testing.T) {
+	t.Run("ordinary 400 preserves structured error while redacting upstream host", func(t *testing.T) {
 		rec, c := newOpenAIPassthroughErrorTestContext()
 		forwardOpenAIPassthroughErrorForTest(t, c, http.StatusBadRequest,
-			`{"error":{"message":"echoed user text: invalid_encrypted_content at secret-upstream.example","type":"invalid_request_error","code":"invalid_value","param":"input"}}`,
+			`{"error":{"message":"echoed user text: invalid_encrypted_content at secret-upstream.example","type":"invalid_request_error","code":"invalid_value","param":"input","internal_token":"sk-upstream-secret"}}`,
 			map[string]any{"api_key": "sk-test", "base_url": "https://secret-upstream.example/v1"})
 		require.Equal(t, http.StatusBadRequest, rec.Code)
 		body := rec.Body.String()
+		require.Equal(t, "invalid_request_error", gjson.Get(body, "error.type").String())
+		require.Equal(t, "invalid_value", gjson.Get(body, "error.code").String())
+		require.Equal(t, "input", gjson.Get(body, "error.param").String())
+		require.Equal(t, "echoed user text: invalid_encrypted_content at [upstream]", gjson.Get(body, "error.message").String())
+		require.False(t, gjson.Get(body, "error.internal_token").Exists())
+		require.NotContains(t, body, "secret-upstream.example")
+		require.NotContains(t, body, "sk-upstream-secret")
+	})
+}
+
+func TestOpenAIGatewayService_Passthrough_Deterministic400PreservesSanitizedError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newOAuthPassthroughAccount := func() *Account {
+		return &Account{
+			ID:          310,
+			Name:        "codex-oauth-passthrough",
+			Platform:    PlatformOpenAI,
+			Type:        AccountTypeOAuth,
+			Concurrency: 1,
+			Credentials: map[string]any{
+				"access_token":       "oauth-secret-access-token",
+				"refresh_token":      "oauth-secret-refresh-token",
+				"chatgpt_account_id": "chatgpt-acc-310",
+			},
+			Extra:       map[string]any{"openai_passthrough": true},
+			Status:      StatusActive,
+			Schedulable: true,
+		}
+	}
+
+	t.Run("oauth passthrough preserves ChatGPT detail 400 errors", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			upstream    string
+			wantMessage string
+		}{
+			{
+				name:        "bad request detail",
+				upstream:    `{"detail":"Bad Request"}`,
+				wantMessage: "Bad Request",
+			},
+			{
+				name:        "system messages not allowed detail",
+				upstream:    `{"detail":"System messages are not allowed"}`,
+				wantMessage: "System messages are not allowed",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec, c := newOpenAIPassthroughErrorTestContext()
+				svc := &OpenAIGatewayService{
+					cfg: &config.Config{Gateway: config.GatewayConfig{ForceCodexCLI: false}},
+					httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+						StatusCode: http.StatusBadRequest,
+						Header: http.Header{
+							"Content-Type":  []string{"application/json"},
+							"Server":        []string{"cloudflare"},
+							"Set-Cookie":    []string{"__cf_bm=secret"},
+							"X-Admin-Debug": []string{"internal"},
+						},
+						Body: io.NopCloser(strings.NewReader(tc.upstream)),
+					}},
+				}
+
+				_, err := svc.Forward(context.Background(), c, newOAuthPassthroughAccount(), []byte(`{"model":"gpt-5.4","stream":true,"instructions":"test","input":"hi"}`))
+				require.Error(t, err)
+				var failoverErr *UpstreamFailoverError
+				require.False(t, errors.As(err, &failoverErr), "deterministic 400 must not trigger failover")
+
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				body := rec.Body.String()
+				require.Equal(t, openAIUpstreamClientErrorFallbackType, gjson.Get(body, "error.type").String())
+				require.Equal(t, tc.wantMessage, gjson.Get(body, "error.message").String())
+				require.False(t, gjson.Get(body, "error.code").Exists())
+				require.False(t, gjson.Get(body, "error.param").Exists())
+				require.Empty(t, rec.Header().Values("Server"))
+				require.Empty(t, rec.Header().Values("Set-Cookie"))
+				require.Empty(t, rec.Header().Values("X-Admin-Debug"))
+			})
+		}
+	})
+
+	t.Run("oauth passthrough redacts tokens and URL credentials inside 400 detail", func(t *testing.T) {
+		rec, c := newOpenAIPassthroughErrorTestContext()
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{ForceCodexCLI: false}},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(
+					`{"detail":"rejected token oauth-secret-access-token refresh oauth-secret-refresh-token at https://user:pass@relay.example/v1?key=secret999"}`,
+				)),
+			}},
+		}
+
+		_, err := svc.Forward(context.Background(), c, newOAuthPassthroughAccount(), []byte(`{"model":"gpt-5.4","stream":true,"instructions":"test","input":"hi"}`))
+		require.Error(t, err)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		body := rec.Body.String()
+		require.Equal(t, openAIUpstreamClientErrorFallbackType, gjson.Get(body, "error.type").String())
+		require.Equal(t, "rejected token [redacted] refresh [redacted] at https://relay.example/v1?key=***", gjson.Get(body, "error.message").String())
+		require.NotContains(t, body, "oauth-secret-access-token")
+		require.NotContains(t, body, "oauth-secret-refresh-token")
+		require.NotContains(t, body, "user:pass")
+		require.NotContains(t, body, "secret999")
+	})
+
+	t.Run("400 with empty or non-JSON body falls back to Upstream rejected the request", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			body string
+		}{
+			{name: "empty body", body: ""},
+			{name: "empty error object", body: `{"error":{}}`},
+			{name: "html error page", body: `<html><body>400 Bad Request at secret-upstream.example</body></html>`},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				rec, c := newOpenAIPassthroughErrorTestContext()
+				forwardOpenAIPassthroughErrorForTest(t, c, http.StatusBadRequest, tc.body,
+					map[string]any{"api_key": "sk-test", "base_url": "https://secret-upstream.example/v1"})
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				body := rec.Body.String()
+				require.Equal(t, openAIUpstreamClientErrorFallbackType, gjson.Get(body, "error.type").String())
+				require.Equal(t, openAIUpstreamClientErrorFallbackMessage, gjson.Get(body, "error.message").String())
+				require.False(t, gjson.Get(body, "error.code").Exists())
+				require.False(t, gjson.Get(body, "error.param").Exists())
+				require.NotContains(t, body, "secret-upstream.example")
+			})
+		}
+	})
+
+	t.Run("non-400 statuses keep strict sanitization boundary", func(t *testing.T) {
+		for _, tc := range []struct {
+			status      int
+			wantStatus  int
+			wantMessage string
+		}{
+			{status: http.StatusUnauthorized, wantStatus: http.StatusBadGateway, wantMessage: "Upstream authentication failed"},
+			{status: http.StatusPaymentRequired, wantStatus: http.StatusPaymentRequired, wantMessage: "Upstream request failed"},
+			{status: http.StatusForbidden, wantStatus: http.StatusBadGateway, wantMessage: "Upstream access denied"},
+			{status: http.StatusNotFound, wantStatus: http.StatusNotFound, wantMessage: "Upstream request failed"},
+			{status: http.StatusMethodNotAllowed, wantStatus: http.StatusMethodNotAllowed, wantMessage: "Upstream request failed"},
+			{status: http.StatusNotImplemented, wantStatus: http.StatusNotImplemented, wantMessage: "Upstream service temporarily unavailable"},
+		} {
+			t.Run(http.StatusText(tc.status), func(t *testing.T) {
+				rec, c := newOpenAIPassthroughErrorTestContext()
+				forwardOpenAIPassthroughErrorForTest(t, c, tc.status,
+					`{"error":{"message":"secret-upstream.example detailed error","type":"invalid_request_error","code":"upstream_code","param":"model"}}`,
+					map[string]any{"api_key": "sk-test", "base_url": "https://secret-upstream.example/v1"})
+				require.Equal(t, tc.wantStatus, rec.Code)
+				body := rec.Body.String()
+				require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
+				require.Equal(t, tc.wantMessage, gjson.Get(body, "error.message").String())
+				require.False(t, gjson.Get(body, "error.code").Exists())
+				require.False(t, gjson.Get(body, "error.param").Exists())
+				require.NotContains(t, body, "secret-upstream.example")
+			})
+		}
+	})
+
+	t.Run("failover-eligible 400 access state still triggers failover instead of writing 400", func(t *testing.T) {
+		rec, c := newOpenAIPassthroughErrorTestContext()
+		svc := &OpenAIGatewayService{
+			cfg: &config.Config{Gateway: config.GatewayConfig{ForceCodexCLI: false}},
+			httpUpstream: &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusBadRequest,
+				Header:     http.Header{"Content-Type": []string{"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"detail":{"code":"deactivated_workspace","message":"workspace deactivated"}}`)),
+			}},
+		}
+
+		_, err := svc.Forward(context.Background(), c, newOAuthPassthroughAccount(), []byte(`{"model":"gpt-5.4","stream":true,"instructions":"test","input":"hi"}`))
+		require.Error(t, err)
+		var failoverErr *UpstreamFailoverError
+		require.True(t, errors.As(err, &failoverErr), "access-state 400 must remain failover-eligible")
+		require.False(t, IsResponseCommitted(c))
+		require.Empty(t, rec.Body.String())
+	})
+
+	t.Run("non-400 context window error keeps compatibility fallback", func(t *testing.T) {
+		rec, c := newOpenAIPassthroughErrorTestContext()
+		forwardOpenAIPassthroughErrorForTest(t, c, http.StatusUnprocessableEntity,
+			`{"error":{"message":"Your input exceeds the context window of this model at secret-upstream.example.","code":"context_length_exceeded"}}`,
+			map[string]any{"api_key": "sk-test", "base_url": "https://secret-upstream.example/v1"})
+		require.Equal(t, http.StatusUnprocessableEntity, rec.Code)
+		body := rec.Body.String()
 		require.Equal(t, "upstream_error", gjson.Get(body, "error.type").String())
-		require.Equal(t, "Upstream request failed", gjson.Get(body, "error.message").String())
-		require.False(t, gjson.Get(body, "error.code").Exists())
-		require.False(t, gjson.Get(body, "error.param").Exists())
+		require.Equal(t, "context_length_exceeded", gjson.Get(body, "error.code").String())
+		require.Equal(t, "Your input exceeds the context window of this model at [upstream].", gjson.Get(body, "error.message").String())
 		require.NotContains(t, body, "secret-upstream.example")
 	})
 }

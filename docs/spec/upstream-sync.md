@@ -10,6 +10,7 @@
 ## 本地兼容要求
 
 - 保留 credits 调度与逐窗口额度豁免、首输出期限、WebSocket 下游保活、S3 流式上传及部署配置；只有等价行为已有证据时才移除本地差异。
+- 保留 OpenAI 透传路径（`handleErrorResponsePassthrough`）对不可 failover 确定性 `400` 的结构化脱敏回写：对齐 `openai_upstream_client_error.go`，经 `redactAgentIdentitySensitiveBody` + `sanitizeUpstreamErrorMessage` + `sanitizeOpenAIPassthroughClientErrorText` 后走 `writeOpenAIPassthroughStructuredErrorEnvelope`（兜底 `invalid_request_error` / `Upstream rejected the request`），不退回上游默认吞成 `Upstream request failed`；同时维持 `401/402/403/404/405/429/5xx` 严格脱敏、响应头净化与 compact SSE 桥接边界（覆盖测试见 `openai_passthrough_error_forwarding_test.go` 与 `openai_oauth_passthrough_test.go`）。
 - 上游新增限制必须覆盖本地保留的异步路径。SSE 透传的同步扫描与保活扫描均执行事件行数/字节上限；异步队列执行字节预算，取消不得阻塞生产者。
 - scanner buffer 由实际扫描分支归还一次，不能在外层与扫描 goroutine 中重复归还。
 - 队列预算不得拒绝合法的单个大图帧；超限的无分隔事件不得输出成功 terminal。
