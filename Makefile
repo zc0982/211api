@@ -169,7 +169,9 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/__tests__/TLSFingerprintProfilesModal.description.spec.ts \
 	src/components/common/__tests__/VersionBadge.restart.spec.ts \
 	src/components/layout/__tests__/AppSidebar.channels.spec.ts \
-	src/views/admin/__tests__/ChannelsView.clearDescription.spec.ts
+	src/views/admin/__tests__/ChannelsView.clearDescription.spec.ts \
+	src/components/common/__tests__/Pagination.lowerBound.spec.ts \
+	src/stores/__tests__/auth.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend
