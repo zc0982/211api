@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/model"
@@ -954,6 +955,7 @@ func TestUpstreamRefusals_UnifiedAutoBanPolicyAcrossOpenAIAndClaude(t *testing.T
 		UpstreamCode:    "image_safety",
 		UpstreamMessage: "Image generation filtered by upstream image_safety",
 	})
+	require.Eventually(t, func() bool { return len(repo.snapshotLogs()) == 5 }, 3*time.Second, 10*time.Millisecond)
 	require.Equal(t, StatusActive, userRepo.user.Status)
 
 	// Hit 3: OpenAI model-level refusal -> reaches threshold=3 and auto-bans user
