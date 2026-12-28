@@ -171,7 +171,10 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/layout/__tests__/AppSidebar.channels.spec.ts \
 	src/views/admin/__tests__/ChannelsView.clearDescription.spec.ts \
 	src/components/common/__tests__/Pagination.lowerBound.spec.ts \
-	src/stores/__tests__/auth.spec.ts
+	src/stores/__tests__/auth.spec.ts \
+	src/components/admin/account/__tests__/ReAuthAccountModal.google.spec.ts \
+	src/utils/__tests__/imageUsage.spec.ts \
+	src/utils/__tests__/numberInput.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend
