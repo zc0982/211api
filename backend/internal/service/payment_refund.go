@@ -231,7 +231,8 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 	if roundAmount(amt) != amt {
 		return nil, nil, infraerrors.BadRequest("INVALID_AMOUNT", "refund amount must be in whole USD cents")
 	}
-	if maximum <= 0 || amt > maximum {
+	orderCurrency := PaymentOrderCurrency(o)
+	if maximum <= 0 || paymentAmountExceedsByMoreThanTolerance(amt, maximum, orderCurrency) {
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	walletRefund, ga := splitPaymentRefund(o, amt)

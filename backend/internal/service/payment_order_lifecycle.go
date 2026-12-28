@@ -22,13 +22,14 @@ import (
 
 // Cancel rate limit configuration constants.
 const (
-	rateLimitUnitDay           = "day"
-	rateLimitUnitMinute        = "minute"
-	rateLimitUnitHour          = "hour"
-	rateLimitModeFixed         = "fixed"
-	checkPaidResultAlreadyPaid = "already_paid"
-	checkPaidResultCancelled   = "cancelled"
-	checkPaidResultUnpaid      = "unpaid"
+	rateLimitUnitDay               = "day"
+	rateLimitUnitMinute            = "minute"
+	rateLimitUnitHour              = "hour"
+	rateLimitModeFixed             = "fixed"
+	checkPaidResultAlreadyPaid     = "already_paid"
+	checkPaidResultPaidUnfulfilled = "paid_unfulfilled"
+	checkPaidResultCancelled       = "cancelled"
+	checkPaidResultUnpaid          = "unpaid"
 	// checkPaidResultQueryFailed means the upstream status is unknown: the
 	// order may already be paid, so expiry must not close it yet.
 	checkPaidResultQueryFailed = "query_failed"
@@ -155,7 +156,8 @@ func (s *PaymentService) AdminForceReleaseWalletHold(ctx context.Context, orderI
 	// Perform a read-only upstream check first so an actually paid order is
 	// fulfilled instead of releasing its wallet hold.
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
-		if outcome := s.reconcilePaid(ctx, o); outcome == checkPaidResultAlreadyPaid {
+		switch s.reconcilePaid(ctx, o) {
+		case checkPaidResultAlreadyPaid, checkPaidResultPaidUnfulfilled:
 			return checkPaidResultAlreadyPaid, nil
 		}
 		if prov, provErr := s.getOrderProvider(ctx, o); provErr == nil && prov != nil {
@@ -174,7 +176,7 @@ func (s *PaymentService) AdminForceReleaseWalletHold(ctx context.Context, orderI
 func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
 		outcome := s.checkPaid(ctx, o)
-		if outcome == checkPaidResultAlreadyPaid {
+		if outcome == checkPaidResultAlreadyPaid || outcome == checkPaidResultPaidUnfulfilled {
 			return checkPaidResultAlreadyPaid, nil
 		}
 		if o.BalanceStatus == walletStatusFrozen && outcome != checkPaidResultUnpaid {
@@ -283,7 +285,9 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		}
 		if err := s.HandlePaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
 			slog.Error("fulfillment failed during checkPaid", "orderID", o.ID, "error", err)
-			// Still return already_paid — order was paid, fulfillment can be retried
+			// Upstream confirmed payment so callers must not cancel or expire the order,
+			// while reconciliation must not count an unfulfilled order as recovered.
+			return checkPaidResultPaidUnfulfilled
 		}
 		return checkPaidResultAlreadyPaid
 	}
@@ -385,7 +389,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 	// Expired orders still need to be reconciled so paid orders can be refunded.
 	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {
 		result := s.reconcilePaid(ctx, o)
-		if result == checkPaidResultAlreadyPaid {
+		if result == checkPaidResultAlreadyPaid || result == checkPaidResultPaidUnfulfilled {
 			// Reload order to get updated status
 			o, err = s.entClient.PaymentOrder.Get(ctx, o.ID)
 			if err != nil {
