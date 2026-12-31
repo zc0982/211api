@@ -174,7 +174,8 @@ FRONTEND_CRITICAL_VITEST := \
 	src/stores/__tests__/auth.spec.ts \
 	src/components/admin/account/__tests__/ReAuthAccountModal.google.spec.ts \
 	src/utils/__tests__/imageUsage.spec.ts \
-	src/utils/__tests__/numberInput.spec.ts
+	src/utils/__tests__/numberInput.spec.ts \
+	src/views/admin/ops/utils/__tests__/emailSeverity.spec.ts
 
 # 一键编译前后端
 build: build-backend build-frontend
