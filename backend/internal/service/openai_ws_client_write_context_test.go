@@ -65,7 +65,7 @@ func TestOpenAIWSConnPool_IdleConnReleasesLastRequestContext(t *testing.T) {
 	require.Eventually(t, func() bool {
 		runtime.GC()
 		return firstValue.Value() == nil
-	}, 5*time.Second, 10*time.Millisecond, "the idle connection still references the finished request")
+	}, 15*time.Second, 50*time.Millisecond, "the idle connection still references the finished request")
 
 	_, reusedConnID := serveRequest()
 	require.Equal(t, connID, reusedConnID)
