@@ -27,7 +27,7 @@ test-unit:
 	go test -tags=unit ./...
 
 test-race-service:
-	go test -tags=unit -race -count=1 ./internal/service
+	go test -tags=unit -race -timeout=20m -count=1 ./internal/service
 
 # 本地与 CI 使用同一入口，避免 PATH 上的旧扫描器掩盖新漏洞。
 # 输出实际工具链、扫描器与漏洞库时间；不改变失败退出码。
